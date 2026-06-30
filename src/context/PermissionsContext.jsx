@@ -106,9 +106,7 @@ export function PermissionsProvider({ children }) {
   };
 
   useEffect(() => {
-    if (localStorage.getItem("manod_token")) {
-      loadPermissions();
-    }
+    loadPermissions();
   }, []);
 
   return (
