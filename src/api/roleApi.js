@@ -1,6 +1,7 @@
-import axios from "axios";
+﻿import axios from "axios";
+import { API_BASE_URL } from "./config";
 
-const API_URL = "http://localhost:5000/api";
+const API_URL = API_BASE_URL;
 
 const getToken = () => localStorage.getItem("manod_token");
 
@@ -16,3 +17,5 @@ export const fetchAllRoles = async () => {
     return [];
   }
 };
+
+

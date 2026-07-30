@@ -1,13 +1,14 @@
-/**
+﻿/**
  * ============================================================
- * components/Sidebar.jsx — Standalone CRM version
+ * components/Sidebar.jsx â€” Standalone CRM version
  * ============================================================
  */
 
 import "../styles/Sidebar.css";
-import { useState } from "react";
+import manodLogo from "../assets/manod-logo.jpg";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Users, HeartHandshake, Search, ChevronDown } from "lucide-react";
+import { HeartHandshake, Search, ChevronDown, LogOut } from "lucide-react";
 import { hasFeature, FEATURES, getPlanLabel } from "../planAccess";
 import { usePermissions } from "../context/PermissionsContext";
 import { FEATURE_PERM_MAP } from "../featurePermissionMap";
@@ -17,21 +18,25 @@ const navItems = [
   {
     label: "CRM", icon: HeartHandshake, path: "/crm", feature: FEATURES.CRM,
     children: [
-      { label: "Dashboard",  path: "/crm" },
-      { label: "Leads",      path: "/crm/leads" },
-      { label: "Follow Ups", path: "/crm/follow-ups" },
-      { label: "Campaigns",  path: "/crm/campaigns" },
-      { label: "Proposals",  path: "/crm/proposals" },
-      { label: "Templates",  path: "/crm/templates" },
-      { label: "Contacts",   path: "/crm/contacts-login" },
-      { label: "Reports",    path: "/crm/reports" },
-      { label: "Sources",    path: "/crm/sources" },
-      { label: "Settings",   path: "/crm/settings" },
+      { label: "Dashboard",        path: "/crm" },
+      { label: "Leads",            path: "/crm/leads" },
+      { label: "Follow Ups",       path: "/crm/follow-ups" },
+      { label: "Proposals",        path: "/crm/proposals" },
+      { label: "Payments",         path: "/crm/payment-reminders" },
+      { label: "Customer Success", path: "/crm/customer-success" },
+      { label: "Contacts",         path: "/crm/contacts" },
+      { label: "Campaigns",        path: "/crm/campaigns" },
+      { label: "Sources",          path: "/crm/sources" },
+      { label: "Reports",          path: "/crm/reports" },
+      { label: "Users",            path: "/crm/users", feature: FEATURES.USER_MANAGEMENT },
+      { label: "Settings",         path: "/crm/settings" },
     ],
   },
 ];
 
 function childMatches(c, pathname) {
+  if (c.path === "/crm") return pathname === "/crm";
+  if (c.path === "/crm/follow-ups") return pathname === c.path || pathname === "/crm/followups" || pathname.startsWith(c.path + "/") || pathname.startsWith("/crm/followups/");
   return pathname === c.path || pathname.startsWith(c.path + "/");
 }
 
@@ -44,13 +49,25 @@ function checkActive(item, pathname) {
 export default function Sidebar() {
   const location = useLocation();
   const navigate = useNavigate();
-  const [openMenu, setOpenMenu] = useState(null);
+  const [openMenu, setOpenMenu] = useState(() => navItems.find((it) => checkActive(it, location.pathname))?.label || null);
   const [search, setSearch] = useState("");
 
   const { hasPermission, loaded, isAdmin, userName, userRole, userAvatar } = usePermissions();
   const planLabel = getPlanLabel();
 
   const visibleItems = navItems.filter((it) => hasFeature(it.feature));
+
+  useEffect(() => {
+    const activeMenu = navItems.find((it) => checkActive(it, location.pathname));
+    if (activeMenu?.children) setOpenMenu(activeMenu.label);
+  }, [location.pathname]);
+
+  const handleLogout = (event) => {
+    event?.stopPropagation();
+    localStorage.removeItem("manod_token");
+    localStorage.removeItem("manod_user");
+    navigate("/login", { replace: true });
+  };
 
   const q = search.toLowerCase().trim();
   const filtered = q
@@ -65,10 +82,7 @@ export default function Sidebar() {
     <aside className="sidebar">
       <div className="sidebar-logo">
         <div className="sidebar-logo-icon">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-            <path d="M12 2C8.2 2 5 4.8 5 9c0 5.8 7 13 7 13s7-7.2 7-13c0-4.2-3.2-7-7-7z" fill="white" opacity="0.9"/>
-            <circle cx="12" cy="9" r="2.5" fill="rgba(26,61,43,0.7)"/>
-          </svg>
+          <img src={manodLogo} alt="Manod Technologies" className="sidebar-logo-img" />
         </div>
         <div>
           <div className="sidebar-logo-text">Manod CRM</div>
@@ -115,6 +129,7 @@ export default function Sidebar() {
               {item.children && open && (
                 <div className="sidebar-submenu">
                   {item.children
+                    .filter((c) => !c.feature || hasFeature(c.feature))
                     .filter((c) => !q || c.label.toLowerCase().includes(q))
                     .map((child) => {
                       const ca = childMatches(child, location.pathname);
@@ -132,19 +147,25 @@ export default function Sidebar() {
         })}
       </nav>
 
-      <div
-        className="sidebar-user"
-        onClick={() => navigate("/profile")}
-        style={{ cursor: "pointer", borderRadius: "10px" }}
-      >
-        <div className="sidebar-user-avatar">{userAvatar || "U"}</div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="sidebar-user-name" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {userName || "User"}
+      <div className="sidebar-user-card">
+        <button
+          type="button"
+          className="sidebar-user"
+          onClick={() => navigate("/profile")}
+          title="Open profile"
+        >
+          <div className="sidebar-user-avatar">{userAvatar || "U"}</div>
+          <div className="sidebar-user-info">
+            <div className="sidebar-user-name">{userName || "User"}</div>
+            <div className="sidebar-user-role">{userRole || "-"}</div>
           </div>
-          <div className="sidebar-user-role">{userRole || "—"}</div>
-        </div>
+        </button>
+        <button type="button" className="sidebar-logout-button" onClick={handleLogout} title="Logout">
+          <LogOut size={14} strokeWidth={2} />
+          <span>Logout</span>
+        </button>
       </div>
     </aside>
   );
 }
+

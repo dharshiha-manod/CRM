@@ -1,13 +1,15 @@
-// ====================================================
+﻿// ====================================================
 // USER API - connects to backend
 // Handles token expiry + all CRUD + reset password
 // ====================================================
 
-const BASE_URL = "http://localhost:5000/api";
-// ✅ CORRECT
+import { API_BASE_URL } from "./config";
+
+const BASE_URL = API_BASE_URL;
+// âœ… CORRECT
 const getToken = () => localStorage.getItem("manod_token");
 
-// If token expired → clear storage → redirect to login
+// If token expired â†’ clear storage â†’ redirect to login
 const handleUnauthorized = () => {
   localStorage.removeItem("manod_token");
   localStorage.removeItem("manod_user");
@@ -83,3 +85,5 @@ export const resetUserPassword = async (id, newPassword) => {
   });
   return handleResponse(res);
 };
+
+

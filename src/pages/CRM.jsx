@@ -1,17 +1,33 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   BarChart3, TrendingUp, Users, FileText, MessageSquare, Settings,
   Plus, Edit2, Trash2, Eye, Search, Download, Check,
   AlertCircle, Megaphone, Layout, UserCheck, PieChart, Globe,
-  Star, CheckCircle2, Phone, Mail, Building2, Calendar, X, ArrowRightLeft,
+  Star, CheckCircle2, Phone, Mail, Building2, Calendar, X, ArrowRightLeft, Upload,
   Link2, Repeat2, Filter, ChevronDown, MapPin, Briefcase, DollarSign, Clock
 } from "lucide-react";
+import * as XLSX from "xlsx";
 import * as crmAPI from "../api/crmAPI";
+import { fetchAllUsers } from "../api/userApi";
+import {
+  ResponsiveContainer,
+  BarChart as ReBarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  LineChart as ReLineChart,
+  Line,
+  PieChart as RePieChart,
+  Pie,
+  Cell
+} from "recharts";
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // DESIGN TOKENS & CONSTANTS
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 const COLORS = {
   primary: "#1a5c38", primaryLight: "#16a34a", secondary: "#0891b2",
   danger: "#dc2626", warning: "#d97706", success: "#15803d",
@@ -20,7 +36,39 @@ const COLORS = {
 };
 
 const USERS = ["Er Sarath Raj", "Ms Dharshiha C", "Mr Leejin"];
+const DEFAULT_USER_OPTIONS = USERS.map((name) => ({ value: name, label: name }));
+
+const toTitleCase = (value) => String(value || "")
+  .replace(/[-_]+/g, " ")
+  .replace(/\b\w/g, (ch) => ch.toUpperCase());
+
+const getUserDisplayName = (user) => cleanText(user?.full_name || user?.name || user?.email || "", "");
+
+const buildUserOptions = (registeredUsers = []) => {
+  const seen = new Set();
+  const options = [];
+  const add = (value, label = value) => {
+    if (!value) return;
+    const key = String(value).toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    options.push({ value, label });
+  };
+  registeredUsers
+    .filter((user) => !user.status || user.status === "active")
+    .forEach((user) => {
+      const name = getUserDisplayName(user);
+      const role = toTitleCase(user?.role);
+      add(name, role ? name + " (" + role + ")" : name);
+    });
+  DEFAULT_USER_OPTIONS.forEach((option) => add(option.value, option.label));
+  return options;
+};
+
+const firstUserValue = (userOptions) => userOptions?.[0]?.value || USERS[0];
 const LEAD_STAGES = ["New", "Contacted", "Qualified", "Proposal", "Negotiation", "Won", "Lost"];
+const MANUAL_LEAD_STAGES = LEAD_STAGES.filter((stage) => stage !== "Won");
+const LEAD_STAGE_FLOW = ["New", "Contacted", "Qualified", "Proposal", "Negotiation"];
 const LEAD_SOURCES = ["Website", "Referral", "Cold Call", "Exhibition", "Social Media", "Email Campaign", "Direct Contact"];
 const FOLLOW_UP_TYPES = ["Call", "Email", "Meeting", "Demo", "Site Visit"];
 const FOLLOW_UP_CATEGORIES = ["Sales", "Support", "Technical", "Admin", "Contract"];
@@ -29,28 +77,133 @@ const PROPOSAL_STATUS = ["Draft", "Sent", "Viewed", "Accepted", "Rejected", "Exp
 const CONTACT_DESIGNATIONS = ["Decision Maker", "Influencer", "User", "Administrator", "Finance"];
 const INDUSTRIES = ["Technology", "Manufacturing", "Retail", "Healthcare", "Finance", "Education", "Other"];
 const LIFE_STAGES = ["Lead", "Prospect", "Customer", "Inactive"];
+const CUSTOMER_SUCCESS_STAGES = ["Order Confirmed", "Invoice Generated", "Project Assigned", "Document Collection", "Implementation Started", "Training Scheduled", "Go Live", "Support", "Feedback Collected", "Upsell Opportunity", "AMC / Renewal Reminder"];
+const PAYMENT_REMINDER_STAGES = ["Advance Payment Pending", "Reminder 1", "Reminder 2", "Final Reminder", "Payment Received"];
+const DASHBOARD_CHART_COLORS = ["#1a5c38", "#2563eb", "#7c3aed", "#d97706", "#0891b2", "#16a34a"];
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // UTILITIES
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
+const parseCurrencyValue = (value) => {
+  if (value === null || value === undefined || value === "") return 0;
+  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  const cleaned = String(value).replace(/[^0-9.-]/g, "");
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
 const formatCurrency = (v) =>
-  new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 0 }).format(v || 0);
+  new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", minimumFractionDigits: 0 }).format(parseCurrencyValue(v));
+
+const chartCurrencyTick = (value) => {
+  const amount = parseCurrencyValue(value);
+  if (amount >= 10000000) return `₹${Math.round(amount / 10000000)}Cr`;
+  if (amount >= 100000) return `₹${Math.round(amount / 100000)}L`;
+  if (amount >= 1000) return `₹${Math.round(amount / 1000)}K`;
+  return `₹${amount}`;
+};
 
 const getInitials = (name) =>
   name?.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase() || "?";
 
+const cleanText = (value, fallback = "-") => {
+  if (value === null || value === undefined || value === "") return fallback;
+  const text = String(value);
+  return /[\u00c0-\uffff]/.test(text) ? fallback : text;
+};
+
 const formatDate = (dateStr) => {
-  if (!dateStr) return "—";
-  try { return new Date(dateStr).toLocaleDateString(); }
-  catch { return "—"; }
+  const value = cleanText(dateStr, "");
+  if (!value) return "-";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "-" : date.toLocaleDateString();
 };
 
 const formatDateTime = (dateStr) => {
-  if (!dateStr) return "—";
-  try { return new Date(dateStr).toLocaleString(); }
-  catch { return "—"; }
+  const value = cleanText(dateStr, "");
+  if (!value) return "-";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString();
 };
 
+const isTodayDate = (dateStr) => {
+  if (!dateStr) return false;
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return false;
+  const today = new Date();
+  return d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+};
+
+const padDatePart = (value) => String(value).padStart(2, "0");
+
+const parseDateTimeValue = (value) => {
+  const text = cleanText(value, "").trim();
+  if (!text) return null;
+
+  const localMatch = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[,\s]+(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?)?/i);
+  if (localMatch) {
+    const [, day, month, year, hour = "0", minute = "0", meridian] = localMatch;
+    let h = Number(hour);
+    if (meridian) {
+      const upper = meridian.toUpperCase();
+      if (upper === "PM" && h < 12) h += 12;
+      if (upper === "AM" && h === 12) h = 0;
+    }
+    const date = new Date(Number(year), Number(month) - 1, Number(day), h, Number(minute));
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  const date = new Date(text);
+  return Number.isNaN(date.getTime()) ? null : date;
+};
+
+const toDateTimeLocalValue = (value) => {
+  const date = parseDateTimeValue(value);
+  if (!date) return "";
+  return `${date.getFullYear()}-${padDatePart(date.getMonth() + 1)}-${padDatePart(date.getDate())}T${padDatePart(date.getHours())}:${padDatePart(date.getMinutes())}`;
+};
+
+const dateInputValue = (value) => toDateTimeLocalValue(value).slice(0, 10);
+const timeInputValue = (value) => toDateTimeLocalValue(value).slice(11, 16);
+
+const updateDateTimePart = (value, part, nextValue) => {
+  const normalized = toDateTimeLocalValue(value);
+  const datePart = part === "date" ? nextValue : normalized.slice(0, 10);
+  const timePart = part === "time" ? nextValue : (normalized.slice(11, 16) || "09:00");
+  if (!datePart) return "";
+  return `${datePart}T${timePart || "09:00"}`;
+};
+const normalizeLeadForForm = (lead, blankForm) => {
+  const details = lead?.lead_details || {};
+  const customFields = lead?.custom_fields || details.customFields || {};
+  const contactPersons = lead?.contact_persons || details.contactPersons || [];
+  return {
+    ...blankForm,
+    ...details,
+    ...lead,
+    name: lead?.name || details.name || "",
+    phone: lead?.phone || lead?.mobile || details.phone || "",
+    contactType: lead?.contact_type || details.contactType || blankForm.contactType,
+    entityType: lead?.entity_type || details.entityType || blankForm.entityType,
+    contactId: details.contactId || lead?.contact_id || "",
+    prefix: details.prefix || "",
+    firstName: details.firstName || "",
+    middleName: details.middleName || "",
+    lastName: details.lastName || "",
+    businessName: details.businessName || (lead?.entity_type === "Business" ? lead?.name : "") || "",
+    altPhone: details.altPhone || "",
+    landline: details.landline || "",
+    dob: details.dob || "",
+    lifeStage: details.lifeStage || lead?.contact_type || "Lead",
+    taxNumber: lead?.tax_number || details.taxNumber || "",
+    zipCode: lead?.zip_code || details.zipCode || "",
+    streetName: lead?.street_name || details.streetName || "",
+    buildingNumber: lead?.building_number || details.buildingNumber || "",
+    additionalNumber: lead?.additional_number || details.additionalNumber || "",
+    customFields,
+    contactPersons: Array.isArray(contactPersons) ? contactPersons : [],
+  };
+};
 const getStageColor = (s) => {
   const map = {
     New: "#f3f4f6", Contacted: "#dbeafe", Qualified: "#ede9fe", 
@@ -77,9 +230,65 @@ function exportCSV(rows, filename = "export.csv") {
   a.click();
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
+const leadImportTemplateRows = [
+  ["Lead Name", "Company", "Location", "Phone", "Email", "Source", "Stage", "Value", "Assigned", "Industry", "Notes"],
+  ["ABC Industries", "ABC Pvt Ltd", "Chennai", "9876543210", "abc@example.com", "Website", "New", "50000", "Er Sarath Raj", "Manufacturing", "Imported lead"],
+];
+
+const normalizeImportKey = (key) => String(key || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const normalizeImportValue = (value) => cleanText(value, "").trim();
+
+const getImportValue = (row, aliases) => {
+  const normalized = Object.fromEntries(Object.entries(row).map(([key, value]) => [normalizeImportKey(key), value]));
+  for (const alias of aliases) {
+    const value = normalized[normalizeImportKey(alias)];
+    if (value !== undefined && value !== null && String(value).trim() !== "") return normalizeImportValue(value);
+  }
+  return "";
+};
+
+const pickAllowedValue = (value, allowed, fallback) => {
+  const text = normalizeImportValue(value);
+  if (!text) return fallback;
+  const match = allowed.find((item) => item.toLowerCase() === text.toLowerCase());
+  return match || fallback;
+};
+
+const parseLeadImportRows = (rows, defaultUser) => {
+  const leads = [];
+  const errors = [];
+  rows.forEach((row, index) => {
+    const rowNumber = index + 2;
+    const name = getImportValue(row, ["Lead Name", "Name", "Customer", "Customer Name", "Client", "Client Name"]);
+    const phone = getImportValue(row, ["Phone", "Mobile", "Mobile Number", "Contact", "Contact Number", "Phone Number"]);
+    if (!name || !phone) {
+      errors.push(`Row ${rowNumber}: Lead Name and Phone are required`);
+      return;
+    }
+
+    leads.push({
+      name,
+      phone,
+      mobile: phone,
+      company: getImportValue(row, ["Company", "Company Name", "Organization", "Business"]),
+      location: getImportValue(row, ["Location", "City", "Place", "Area"]),
+      email: getImportValue(row, ["Email", "Email ID", "Mail", "Mail ID"]),
+      source: pickAllowedValue(getImportValue(row, ["Source", "Lead Source"]), LEAD_SOURCES, "Website"),
+      stage: pickAllowedValue(getImportValue(row, ["Stage", "Lead Stage", "Status"]), MANUAL_LEAD_STAGES, "New"),
+      value: parseCurrencyValue(getImportValue(row, ["Value", "Lead Value", "Lead Value (INR)", "Lead Value INR", "Value INR", "Amount", "Deal Value", "Estimated Value", "Quotation Value", "Budget"])),
+      assigned: getImportValue(row, ["Assigned", "Assigned To", "Salesperson", "Owner"]) || defaultUser,
+      industry: getImportValue(row, ["Industry", "Segment"]),
+      notes: getImportValue(row, ["Notes", "Remarks", "Description"]),
+      contact: getImportValue(row, ["Contact Person", "Contact Name"]),
+      converted: false,
+    });
+  });
+  return { leads, errors };
+};
+
+// ---------------------------------------------------------------------------
 // REUSABLE UI COMPONENTS
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 const KPICard = ({ icon: Icon, label, value, color, trend, onClick }) => (
   <div
     onClick={onClick}
@@ -96,7 +305,7 @@ const KPICard = ({ icon: Icon, label, value, color, trend, onClick }) => (
     </div>
     <div style={{ flex: 1 }}>
       <div style={{ fontSize: 12, color: COLORS.neutral, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: 4 }}>{label}</div>
-      <div style={{ fontSize: 28, fontWeight: 700, color: "#1f2937", lineHeight: 1 }}>{value}</div>
+      <div style={{ fontSize: 26, fontWeight: 700, color: "#1f2937", lineHeight: 1.1, wordBreak: "break-word" }}>{value}</div>
       {trend && <div style={{ fontSize: 11, color: COLORS.success, marginTop: 6, display: "flex", alignItems: "center", gap: 4 }}><TrendingUp size={14} />{trend}</div>}
     </div>
   </div>
@@ -131,14 +340,14 @@ const Button = ({ children, variant = "primary", size = "md", onClick, icon: Ico
   return <button onClick={onClick} disabled={disabled} style={{ ...base, ...vars[variant] }}>{Icon && <Icon size={16} />}{children}</button>;
 };
 
-const Modal = ({ title, open, onClose, children, maxWidth = 700 }) => {
+const Modal = ({ title, open, onClose, children, maxWidth = 700, preventClose = false }) => {
   if (!open) return null;
   return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, overflowY: "auto", paddingY: 20 }} onClick={onClose}>
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 1000, overflowY: "auto", paddingY: 20 }} onClick={() => { if (!preventClose) onClose?.(); }}>
       <div style={{ background: COLORS.bgCard, borderRadius: 12, width: "90%", maxWidth, maxHeight: "90vh", overflow: "auto", padding: 28, boxShadow: "0 20px 25px rgba(0,0,0,0.15)", marginY: 20 }} onClick={e => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
           <h3 style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>{title}</h3>
-          <button onClick={onClose} style={{ background: "none", border: "none", fontSize: 24, cursor: "pointer", color: COLORS.neutral }}>×</button>
+          <button onClick={() => { if (!preventClose) onClose?.(); }} disabled={preventClose} style={{ background: "none", border: "none", fontSize: 24, cursor: preventClose ? "not-allowed" : "pointer", color: COLORS.neutral, opacity: preventClose ? 0.4 : 1 }}>x</button>
         </div>
         {children}
       </div>
@@ -167,7 +376,7 @@ const TableCard = ({ title, count, children, onExport, searchVal, onSearch }) =>
         {onSearch && (
           <div style={{ position: "relative" }}>
             <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: COLORS.neutral }} />
-            <input placeholder="Search…" value={searchVal} onChange={e => onSearch(e.target.value)} style={{ ...inputStyle, width: 200, paddingLeft: 32 }} />
+            <input placeholder="Search..." value={searchVal} onChange={e => onSearch(e.target.value)} style={{ ...inputStyle, width: 200, paddingLeft: 32 }} />
           </div>
         )}
         {onExport && <Button variant="secondary" size="sm" icon={Download} onClick={onExport}>Export</Button>}
@@ -189,85 +398,153 @@ const FilterGroup = ({ label, children }) => (
   </div>
 );
 
-// ═══════════════════════════════════════════════════════════════════════════
-// ENHANCED LEAD FORM SECTION
-// ═══════════════════════════════════════════════════════════════════════════
-const LeadFormSection = ({ formData, setFormData, title = "Lead Information" }) => (
-  <div style={{ marginBottom: 24 }}>
-    <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 16, paddingBottom: 12, borderBottom: `2px solid ${COLORS.border}` }}>
-      {title}
-    </div>
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
-      {[["Lead Name *", "name", "text"], ["Company", "company", "text"], ["Phone *", "phone", "tel"], ["Email", "email", "email"]].map(([lbl, key, type]) => (
-        <div key={key}>
-          <label style={labelStyle}>{lbl}</label>
-          <input type={type} value={formData[key] || ""} onChange={e => setFormData({ ...formData, [key]: e.target.value })} style={inputStyle} />
-        </div>
-      ))}
-    </div>
-
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
-      {[["Location", "location", "text"], ["Industry", "industry", "text"], ["Contact Person", "contact", "text"], ["Lead Value (₹)", "value", "number"]].map(([lbl, key, type]) => (
-        <div key={key}>
-          <label style={labelStyle}>{lbl}</label>
-          <input type={type} value={formData[key] || ""} onChange={e => setFormData({ ...formData, [key]: e.target.value })} style={inputStyle} />
-        </div>
-      ))}
-    </div>
-
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-      <div>
-        <label style={labelStyle}>Source</label>
-        <select value={formData.source} onChange={e => setFormData({ ...formData, source: e.target.value })} style={inputStyle}>
-          {LEAD_SOURCES.map(o => <option key={o}>{o}</option>)}
-        </select>
-      </div>
-      <div>
-        <label style={labelStyle}>Stage</label>
-        <select value={formData.stage} onChange={e => setFormData({ ...formData, stage: e.target.value })} style={inputStyle}>
-          {LEAD_STAGES.map(o => <option key={o}>{o}</option>)}
-        </select>
-      </div>
+const DateTimeFields = ({ label, value, onChange, required = false }) => (
+  <div>
+    <label style={labelStyle}>{label}</label>
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: 8 }}>
+      <input
+        type="date"
+        required={required}
+        value={dateInputValue(value)}
+        onChange={(e) => onChange(updateDateTimePart(value, "date", e.target.value))}
+        style={inputStyle}
+      />
+      <input
+        type="time"
+        required={required}
+        value={timeInputValue(value)}
+        onChange={(e) => onChange(updateDateTimePart(value, "time", e.target.value))}
+        style={inputStyle}
+      />
     </div>
   </div>
 );
+
+// ---------------------------------------------------------------------------
+// ENHANCED LEAD FORM SECTION
+// ---------------------------------------------------------------------------
+const FormField = ({ label, children, help }) => (
+  <div>
+    <label style={labelStyle}>{label}</label>
+    {children}
+    {help && <div style={{ fontSize: 11, color: COLORS.neutral, marginTop: 6 }}>{help}</div>}
+  </div>
+);
+
+const LeadFormSection = ({ formData, setFormData, title = "Lead Information", userOptions = DEFAULT_USER_OPTIONS }) => {
+  const update = (key, value) => setFormData({ ...formData, [key]: value });
+  const isBusiness = formData.entityType === "Business";
+  const fieldGrid = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 16, marginBottom: 16 };
+
+  return (
+    <div style={{ marginBottom: 24 }}>
+      <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 16, paddingBottom: 12, borderBottom: `2px solid ${COLORS.border}` }}>
+        {title}
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 1fr) minmax(220px, 1fr) minmax(220px, 1fr)", gap: 16, marginBottom: 18, alignItems: "start" }}>
+        <FormField label="Contact type:*">
+          <select value={formData.contactType || "Lead"} onChange={e => update("contactType", e.target.value)} style={inputStyle}>
+            {LIFE_STAGES.map(o => <option key={o}>{o}</option>)}
+          </select>
+        </FormField>
+        <div style={{ paddingTop: 26, display: "flex", gap: 20, alignItems: "center" }}>
+          {["Individual", "Business"].map(t => (
+            <label key={t} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
+              <input type="radio" name="entityType" checked={formData.entityType === t} onChange={() => update("entityType", t)} />
+              {t}
+            </label>
+          ))}
+        </div>
+        <FormField label="Contact ID:" help="Leave empty to autogenerate">
+          <input value={formData.contactId || ""} onChange={e => update("contactId", e.target.value)} style={inputStyle} placeholder="Contact ID" />
+        </FormField>
+      </div>
+
+      {isBusiness ? (
+        <div style={fieldGrid}>
+          <FormField label="Business Name:*"><input value={formData.businessName || formData.name || ""} onChange={e => update("businessName", e.target.value)} style={inputStyle} placeholder="Business Name" /></FormField>
+          <FormField label="Industry"><input value={formData.industry || ""} onChange={e => update("industry", e.target.value)} style={inputStyle} placeholder="Industry" /></FormField>
+          <FormField label="Company"><input value={formData.company || ""} onChange={e => update("company", e.target.value)} style={inputStyle} placeholder="Company" /></FormField>
+        </div>
+      ) : (
+        <div style={{ ...fieldGrid, gridTemplateColumns: "120px repeat(3, minmax(170px, 1fr))" }}>
+          <FormField label="Prefix:"><input value={formData.prefix || ""} onChange={e => update("prefix", e.target.value)} style={inputStyle} placeholder="Mr / Mrs / Miss" /></FormField>
+          <FormField label="First Name:*"><input value={formData.firstName || ""} onChange={e => update("firstName", e.target.value)} style={inputStyle} placeholder="First Name" /></FormField>
+          <FormField label="Middle name:"><input value={formData.middleName || ""} onChange={e => update("middleName", e.target.value)} style={inputStyle} placeholder="Middle name" /></FormField>
+          <FormField label="Last Name:"><input value={formData.lastName || ""} onChange={e => update("lastName", e.target.value)} style={inputStyle} placeholder="Last Name" /></FormField>
+        </div>
+      )}
+
+      <div style={fieldGrid}>
+        <FormField label="Mobile:*"><input type="tel" value={formData.phone || ""} onChange={e => update("phone", e.target.value)} style={inputStyle} placeholder="Mobile" /></FormField>
+        <FormField label="Alternate contact number:"><input value={formData.altPhone || ""} onChange={e => update("altPhone", e.target.value)} style={inputStyle} placeholder="Alternate contact number" /></FormField>
+        <FormField label="Landline:"><input value={formData.landline || ""} onChange={e => update("landline", e.target.value)} style={inputStyle} placeholder="Landline" /></FormField>
+        <FormField label="Email:"><input type="email" value={formData.email || ""} onChange={e => update("email", e.target.value)} style={inputStyle} placeholder="Email" /></FormField>
+      </div>
+
+      <div style={fieldGrid}>
+        {!isBusiness && <FormField label="Date of birth:"><input type="date" value={formData.dob || ""} onChange={e => update("dob", e.target.value)} style={inputStyle} /></FormField>}
+        <FormField label="Source:">
+          <select value={formData.source || "Website"} onChange={e => update("source", e.target.value)} style={inputStyle}>
+            <option value="">Please Select</option>{LEAD_SOURCES.map(o => <option key={o}>{o}</option>)}
+          </select>
+        </FormField>
+        <FormField label="Life Stage:">
+          <select value={formData.lifeStage || "Lead"} onChange={e => update("lifeStage", e.target.value)} style={inputStyle}>
+            <option value="">Please Select</option>{LIFE_STAGES.map(o => <option key={o}>{o}</option>)}
+          </select>
+        </FormField>
+        <FormField label="Assigned to:*">
+          <select value={formData.assigned || firstUserValue(userOptions)} onChange={e => update("assigned", e.target.value)} style={inputStyle}>
+            {userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </FormField>
+      </div>
+
+      <div style={fieldGrid}>
+        <FormField label="Lead Stage:">
+          <select value={formData.stage || "New"} onChange={e => update("stage", e.target.value)} style={inputStyle}>
+            {(formData.stage === "Won" ? LEAD_STAGES : MANUAL_LEAD_STAGES).map(o => <option key={o}>{o}</option>)}
+          </select>
+        </FormField>
+        <FormField label="Lead Value (INR):"><input type="number" value={formData.value || ""} onChange={e => update("value", e.target.value)} style={inputStyle} placeholder="0" /></FormField>
+        <FormField label="Location"><input value={formData.location || ""} onChange={e => update("location", e.target.value)} style={inputStyle} placeholder="Location" /></FormField>
+      </div>
+    </div>
+  );
+};
 
 const AdditionalInfoSection = ({ formData, setFormData }) => (
   <div style={{ marginBottom: 24 }}>
     <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 16, paddingBottom: 12, borderBottom: `2px solid ${COLORS.border}` }}>
       Additional Information
     </div>
-    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
-      <div>
-        <label style={labelStyle}>Assigned To</label>
-        <select value={formData.assigned} onChange={e => setFormData({ ...formData, assigned: e.target.value })} style={inputStyle}>
-          {USERS.map(o => <option key={o}>{o}</option>)}
-        </select>
-      </div>
-      <div>
-        <label style={labelStyle}>Status</label>
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(180px, 1fr) minmax(220px, 1fr)", gap: 16, marginBottom: 16 }}>
+      <FormField label="Contact Person"><input value={formData.contact || ""} onChange={e => setFormData({ ...formData, contact: e.target.value })} style={inputStyle} placeholder="Contact person" /></FormField>
+      <FormField label="Status">
         <select value={formData.converted ? "Customer" : "Active"} onChange={e => setFormData({ ...formData, converted: e.target.value === "Customer" })} style={inputStyle}>
           <option>Active</option>
           <option>Customer</option>
         </select>
-      </div>
+      </FormField>
     </div>
-    <div>
-      <label style={labelStyle}>Notes</label>
-      <textarea value={formData.notes || ""} onChange={e => setFormData({ ...formData, notes: e.target.value })} rows={4} style={{ ...inputStyle, resize: "vertical", fontFamily: "inherit" }} placeholder="Add notes about this lead..." />
-    </div>
+    <FormField label="Notes">
+      <textarea value={formData.notes || ""} onChange={e => setFormData({ ...formData, notes: e.target.value })} rows={3} style={{ ...inputStyle, resize: "vertical", fontFamily: "inherit" }} placeholder="Add notes about this lead..." />
+    </FormField>
   </div>
 );
-
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // NAVIGATION
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 const CRMNav = ({ activeTab, onTabChange, counts = {} }) => {
   const tabs = [
     { id: "dashboard", label: "Dashboard", icon: BarChart3 },
     { id: "leads", label: "Leads", icon: Users, count: counts.leads },
     { id: "followups", label: "Follow Ups", icon: MessageSquare, count: counts.followups },
     { id: "proposals", label: "Proposals", icon: FileText, count: counts.proposals },
+    { id: "payment-reminders", label: "Payments", icon: DollarSign, count: counts.paymentReminders },
+    { id: "customer-success", label: "Customer Success", icon: CheckCircle2, count: counts.customerSuccess },
     { id: "contacts", label: "Contacts", icon: UserCheck },
     { id: "campaigns", label: "Campaigns", icon: Megaphone },
     { id: "sources", label: "Sources", icon: Globe },
@@ -290,41 +567,729 @@ const CRMNav = ({ activeTab, onTabChange, counts = {} }) => {
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // DASHBOARD
-// ═══════════════════════════════════════════════════════════════════════════
-const CRMDashboard = ({ leads, proposals, followups, navigate }) => {
-  const totalLeads = leads.length;
-  const activeLeads = leads.filter(l => !l.converted).length;
-  const totalProposalValue = proposals.reduce((s, p) => s + (Number(p.value) || 0), 0);
-  const acceptedValue = proposals.filter(p => p.status === "Accepted").reduce((s, p) => s + (Number(p.value) || 0), 0);
-  const pendingFollowups = followups.filter(f => f.status === "Scheduled").length;
-  const leaderboard = USERS.map(u => ({ name: u, leads: leads.filter(l => l.assigned === u).length })).sort((a, b) => b.leads - a.leads);
+// ---------------------------------------------------------------------------
+const DashboardChartCard = ({ title, children, onClick }) => (
+  <div
+    onClick={onClick}
+    style={{
+      background: COLORS.bgCard,
+      border: `1px solid ${COLORS.border}`,
+      borderRadius: 10,
+      overflow: "hidden",
+      minHeight: 300,
+      cursor: onClick ? "pointer" : "default",
+      boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
+    }}
+  >
+    <div style={{ padding: "14px 20px", borderBottom: `1px solid ${COLORS.border}`, background: COLORS.bg, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+      <h3 style={{ fontSize: 14, fontWeight: 700, margin: 0 }}>{title}</h3>
+      {onClick && <span style={{ fontSize: 11, color: COLORS.primary, fontWeight: 700 }}>Open</span>}
+    </div>
+    <div style={{ padding: 18, height: 244 }}>
+      {children}
+    </div>
+  </div>
+);
+
+const SimpleCRMAssistant = ({ leads = [], proposals = [], followups = [], paymentReminders = [], customerSuccess = [], navigate }) => {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [messages, setMessages] = useState([
+    {
+      role: "assistant",
+      title: "CRM Assistant",
+      body: "Ask me about follow-ups, missed tasks, proposal leads, payments, customer success, duplicate leads, hot leads, stage summary, revenue, workload, or message drafts.",
+    },
+  ]);
+
+  const todayStart = useMemo(() => {
+    const date = new Date();
+    date.setHours(0, 0, 0, 0);
+    return date;
+  }, []);
+
+  const duplicateGroups = useMemo(() => {
+    const groups = new Map();
+    const addKey = (key, lead) => {
+      if (!key) return;
+      if (!groups.has(key)) groups.set(key, []);
+      const current = groups.get(key);
+      if (!current.some(item => item.id === lead.id)) current.push(lead);
+    };
+
+    leads.forEach(lead => {
+      const phone = String(lead.phone || lead.mobile || "").replace(/\D/g, "");
+      const email = String(lead.email || "").trim().toLowerCase();
+      const name = String(lead.name || lead.lead_name || "").trim().toLowerCase();
+      const company = String(lead.company || "").trim().toLowerCase();
+      if (phone.length >= 6) addKey(`phone:${phone}`, lead);
+      if (email.includes("@")) addKey(`email:${email}`, lead);
+      if (name && company) addKey(`name-company:${name}|${company}`, lead);
+    });
+
+    return Array.from(groups.values()).filter(group => group.length > 1);
+  }, [leads]);
+
+  const stats = useMemo(() => {
+    const scheduledFollowups = followups.filter(item => cleanText(item.status || "", "") === "Scheduled");
+    const todayFollowups = scheduledFollowups.filter(item => isTodayDate(item.start || item.start_time));
+    const overdueFollowups = scheduledFollowups.filter(item => {
+      const date = parseDateTimeValue(item.start || item.start_time);
+      return date && date < todayStart;
+    });
+    const proposalLeads = leads.filter(lead => cleanText(lead.stage || "", "") === "Proposal" && !lead.converted);
+    const openProposals = proposals.filter(item => ["Draft", "Sent", "Viewed"].includes(cleanText(item.status || "", "")));
+    const pendingPayments = paymentReminders.filter(item => cleanText(item.status || "", "") !== "Completed" && cleanText(item.current_stage || "", "") !== "Payment Received");
+    const overduePayments = pendingPayments.filter(item => {
+      const date = parseDateTimeValue(item.due_date || item.dueDate);
+      return date && date < todayStart;
+    });
+    const receivedPayments = paymentReminders.filter(item => cleanText(item.status || "", "") === "Completed" || cleanText(item.current_stage || "", "") === "Payment Received");
+    const activeCustomerSuccess = customerSuccess.filter(item => cleanText(item.status || "", "") !== "Completed");
+    const stageCounts = LEAD_STAGES.map(stage => ({
+      stage,
+      count: leads.filter(lead => cleanText(lead.stage || "", "") === stage).length,
+      value: leads.filter(lead => cleanText(lead.stage || "", "") === stage).reduce((sum, lead) => sum + Number(lead.value || 0), 0),
+    }));
+    const assigneeCounts = Object.values(leads.reduce((acc, lead) => {
+      const key = lead.assignedTo || lead.assigned_to || lead.assigned || "Unassigned";
+      if (!acc[key]) acc[key] = { name: key, leads: 0, followups: 0, value: 0 };
+      acc[key].leads += 1;
+      acc[key].value += Number(lead.value || 0);
+      return acc;
+    }, {}));
+    followups.forEach(item => {
+      const key = item.assignedTo || item.assigned_to || item.assigned || "Unassigned";
+      const existing = assigneeCounts.find(row => row.name === key);
+      if (existing) existing.followups += 1;
+      else assigneeCounts.push({ name: key, leads: 0, followups: 1, value: 0 });
+    });
+    const highValueLeads = [...leads]
+      .filter(lead => !lead.converted && Number(lead.value || 0) > 0)
+      .sort((a, b) => Number(b.value || 0) - Number(a.value || 0))
+      .slice(0, 5);
+    const pipelineValue = leads.reduce((sum, lead) => sum + Number(lead.value || 0), 0);
+    const acceptedValue = proposals
+      .filter(item => cleanText(item.status || "", "") === "Accepted")
+      .reduce((sum, item) => sum + Number(item.value || item.amount || 0), 0);
+    const nextActionItems = [
+      ...overdueFollowups.map(item => ({ label: item.lead, detail: item.title || "Missed follow-up", path: "/crm/follow-ups" })),
+      ...pendingPayments.map(item => ({ label: item.customer || item.lead, detail: item.current_stage || "Payment pending", path: "/crm/payment-reminders" })),
+      ...proposalLeads.map(item => ({ label: item.name, detail: "Send proposal quotation", path: "/crm/proposals" })),
+    ].slice(0, 6);
+
+    return {
+      todayFollowups,
+      overdueFollowups,
+      proposalLeads,
+      openProposals,
+      pendingPayments,
+      overduePayments,
+      receivedPayments,
+      activeCustomerSuccess,
+      duplicateGroups,
+      stageCounts,
+      assigneeCounts,
+      highValueLeads,
+      pipelineValue,
+      acceptedValue,
+      nextActionItems,
+    };
+  }, [leads, proposals, followups, paymentReminders, customerSuccess, duplicateGroups, todayStart]);
+
+  const listItems = (items, formatter, emptyText) => {
+    if (!items.length) return emptyText;
+    return items.slice(0, 5).map(formatter).join("\n");
+  };
+
+  const buildAnswer = (input) => {
+    const text = input.toLowerCase();
+
+    if (text.includes("miss") || text.includes("overdue") || text.includes("absent")) {
+      return {
+        title: "Missed Follow-ups",
+        body: `${stats.overdueFollowups.length} overdue follow-up${stats.overdueFollowups.length === 1 ? "" : "s"} found.\n\n${listItems(stats.overdueFollowups, item => `- ${item.lead}: ${item.title || "Follow-up"} (${formatDate(item.start || item.start_time)})`, "No missed follow-ups right now.")}`,
+        actionLabel: "Open Follow-ups",
+        actionPath: "/crm/follow-ups",
+      };
+    }
+
+    if (text.includes("today") || text.includes("schedule") || text.includes("follow")) {
+      return {
+        title: "Today Follow-ups",
+        body: `${stats.todayFollowups.length} follow-up${stats.todayFollowups.length === 1 ? "" : "s"} scheduled for today.\n\n${listItems(stats.todayFollowups, item => `- ${item.lead}: ${item.title || "Follow-up"} (${formatDate(item.start || item.start_time)})`, "No follow-ups are scheduled for today.")}`,
+        actionLabel: "Open Follow-ups",
+        actionPath: "/crm/follow-ups",
+      };
+    }
+
+    if (text.includes("proposal") || text.includes("quotation")) {
+      return {
+        title: "Proposal Work",
+        body: `${stats.proposalLeads.length} lead${stats.proposalLeads.length === 1 ? "" : "s"} are in Proposal stage and ${stats.openProposals.length} proposal${stats.openProposals.length === 1 ? "" : "s"} are still open.\n\n${listItems(stats.proposalLeads, lead => `- ${lead.name}: ${formatCurrency(Number(lead.value || 0))}`, "No leads are waiting in Proposal stage.")}`,
+        actionLabel: "Open Proposals",
+        actionPath: "/crm/proposals",
+      };
+    }
+
+    if (text.includes("hot") || text.includes("high value") || text.includes("important lead")) {
+      return {
+        title: "Hot Leads",
+        body: `${stats.highValueLeads.length} high-value lead${stats.highValueLeads.length === 1 ? "" : "s"} found.\n\n${listItems(stats.highValueLeads, lead => `- ${lead.name}: ${formatCurrency(Number(lead.value || 0))} (${lead.stage || "No stage"})`, "No high-value leads found yet.")}`,
+        actionLabel: "Open Leads",
+        actionPath: "/crm/leads",
+      };
+    }
+
+    if (text.includes("stage") || text.includes("pipeline")) {
+      return {
+        title: "Lead Stage Summary",
+        body: listItems(stats.stageCounts, item => `- ${item.stage}: ${item.count} lead${item.count === 1 ? "" : "s"} / ${formatCurrency(item.value)}`, "No stage data available."),
+        actionLabel: "Open Leads",
+        actionPath: "/crm/leads",
+      };
+    }
+
+    if (text.includes("revenue") || text.includes("value") || text.includes("sales amount")) {
+      return {
+        title: "Revenue Summary",
+        body: `Pipeline value: ${formatCurrency(stats.pipelineValue)}\nAccepted proposal value: ${formatCurrency(stats.acceptedValue)}\nPending payments: ${stats.pendingPayments.length}\nOverdue payments: ${stats.overduePayments.length}`,
+        actionLabel: "Open Reports",
+        actionPath: "/crm/reports",
+      };
+    }
+
+    if (text.includes("workload") || text.includes("assigned") || text.includes("team")) {
+      const sorted = [...stats.assigneeCounts].sort((a, b) => (b.leads + b.followups) - (a.leads + a.followups));
+      return {
+        title: "Assigned Workload",
+        body: listItems(sorted, item => `- ${item.name}: ${item.leads} leads, ${item.followups} follow-ups, ${formatCurrency(item.value)}`, "No assigned workload found."),
+        actionLabel: "Open Leads",
+        actionPath: "/crm/leads",
+      };
+    }
+
+    if (text.includes("next action") || text.includes("what next") || text.includes("priority")) {
+      return {
+        title: "Next Best Actions",
+        body: listItems(stats.nextActionItems, item => `- ${item.label}: ${item.detail}`, "No urgent next actions found."),
+        actionLabel: "Open Dashboard",
+        actionPath: "/crm",
+      };
+    }
+    if (text.includes("payment") || text.includes("advance") || text.includes("reminder")) {
+      return {
+        title: "Payment Reminders",
+        body: `${stats.pendingPayments.length} pending payment reminder${stats.pendingPayments.length === 1 ? "" : "s"} and ${stats.receivedPayments.length} received payment${stats.receivedPayments.length === 1 ? "" : "s"}.\n\n${listItems(stats.pendingPayments, item => `- ${item.customer || item.lead}: ${item.current_stage || "Payment reminder"} (${formatCurrency(Number(item.amount || 0))})`, "No pending payment reminders.")}`,
+        actionLabel: "Open Payments",
+        actionPath: "/crm/payment-reminders",
+      };
+    }
+
+    if (text.includes("customer") || text.includes("success") || text.includes("implementation") || text.includes("support")) {
+      return {
+        title: "Customer Success",
+        body: `${stats.activeCustomerSuccess.length} active customer success journey${stats.activeCustomerSuccess.length === 1 ? "" : "s"}.\n\n${listItems(stats.activeCustomerSuccess, item => `- ${item.customer}: ${item.current_stage || "Order Confirmed"} (Due ${formatDate(item.due_date || item.dueDate)})`, "No active customer success journeys right now.")}`,
+        actionLabel: "Open Customer Success",
+        actionPath: "/crm/customer-success",
+      };
+    }
+
+    if (text.includes("duplicate") || text.includes("same lead")) {
+      return {
+        title: "Duplicate Leads",
+        body: `${stats.duplicateGroups.length} duplicate group${stats.duplicateGroups.length === 1 ? "" : "s"} found.\n\n${listItems(stats.duplicateGroups, group => `- ${group.map(lead => lead.name).join(", ")}`, "No duplicate lead groups found.")}`,
+        actionLabel: "Open Leads",
+        actionPath: "/crm/leads",
+      };
+    }
+
+    if (text.includes("draft") || text.includes("message") || text.includes("email") || text.includes("whatsapp")) {
+      const lead = stats.overdueFollowups[0] || stats.todayFollowups[0] || leads[0] || {};
+      const name = lead.lead || lead.name || "Customer";
+      return {
+        title: "Follow-up Message Draft",
+        body: `Dear ${name},\n\nThis is a gentle follow-up from Manod Technologies regarding your requirement. Please let us know a convenient time to connect.\n\nRegards,\nManod Team`,
+        actionLabel: "Open Follow-ups",
+        actionPath: "/crm/follow-ups",
+      };
+    }
+
+    return {
+      title: "CRM Summary",
+      body: `Here is the current CRM picture:\n\n- ${leads.length} leads\n- ${stats.proposalLeads.length} proposal-stage leads\n- ${stats.todayFollowups.length} follow-ups today\n- ${stats.overdueFollowups.length} missed follow-ups\n- ${stats.pendingPayments.length} pending payments\n- ${stats.overduePayments.length} overdue payments\n- ${stats.activeCustomerSuccess.length} customer success journeys\n- Pipeline value ${formatCurrency(stats.pipelineValue)}`,
+      actionLabel: "Open Dashboard",
+      actionPath: "/crm",
+    };
+  };
+
+  const handleAsk = (value) => {
+    const text = String(value || query || "").trim();
+    if (!text) return;
+    const answer = buildAnswer(text);
+    setMessages(prev => [...prev, { role: "user", body: text }, { role: "assistant", ...answer }]);
+    setQuery("");
+  };
+
+  const quickPrompts = [
+    "Today follow-ups",
+    "Missed follow-ups",
+    "Next action",
+    "Hot leads",
+    "Stage summary",
+    "Revenue summary",
+    "Team workload",
+    "Proposal leads",
+    "Payments pending",
+    "Customer success",
+    "Duplicate leads",
+    "Draft follow-up message",
+  ];
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        style={{ position: "fixed", right: 22, bottom: 22, zIndex: 1400, border: "none", borderRadius: 999, background: COLORS.primary, color: "#fff", padding: "12px 16px", display: "flex", alignItems: "center", gap: 8, boxShadow: "0 10px 24px rgba(0,0,0,0.18)", cursor: "pointer", fontWeight: 700 }}
+      >
+        <MessageSquare size={18} /> CRM Assistant
+      </button>
+    );
+  }
+
+  return (
+    <div style={{ position: "fixed", right: 22, bottom: 22, width: 390, maxWidth: "calc(100vw - 32px)", height: 560, maxHeight: "calc(100vh - 44px)", background: COLORS.bgCard, border: `1px solid ${COLORS.border}`, borderRadius: 12, boxShadow: "0 18px 48px rgba(0,0,0,0.22)", zIndex: 1400, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+      <div style={{ padding: "14px 16px", background: COLORS.primary, color: "#fff", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div>
+          <div style={{ fontSize: 15, fontWeight: 800 }}>Simple CRM Assistant</div>
+          <div style={{ fontSize: 11, opacity: 0.85 }}>Workflow helper, no data changes</div>
+        </div>
+        <button type="button" onClick={() => setOpen(false)} style={{ width: 30, height: 30, borderRadius: 8, border: "1px solid rgba(255,255,255,0.25)", background: "rgba(255,255,255,0.12)", color: "#fff", cursor: "pointer" }}><X size={16} /></button>
+      </div>
+
+      <div style={{ padding: 12, borderBottom: `1px solid ${COLORS.border}`, display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {quickPrompts.map(prompt => (
+          <button key={prompt} type="button" onClick={() => handleAsk(prompt)} style={{ border: `1px solid ${COLORS.border}`, background: COLORS.bg, borderRadius: 999, padding: "6px 9px", fontSize: 11, cursor: "pointer", color: COLORS.primary, fontWeight: 700 }}>{prompt}</button>
+        ))}
+      </div>
+
+      <div style={{ flex: 1, overflowY: "auto", padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+        {messages.map((message, index) => (
+          <div key={`${message.role}-${index}`} style={{ alignSelf: message.role === "user" ? "flex-end" : "flex-start", maxWidth: "92%", border: `1px solid ${message.role === "user" ? "#bbf7d0" : COLORS.border}`, background: message.role === "user" ? "#dcfce7" : COLORS.bgCard, borderRadius: 10, padding: "10px 12px", boxShadow: "0 1px 2px rgba(0,0,0,0.04)" }}>
+            {message.title && <div style={{ fontSize: 12, fontWeight: 800, color: COLORS.primary, marginBottom: 5 }}>{message.title}</div>}
+            <div style={{ fontSize: 12, lineHeight: 1.5, color: "#111827", whiteSpace: "pre-line" }}>{message.body}</div>
+            {message.actionPath && (
+              <button type="button" onClick={() => { navigate(message.actionPath); setOpen(false); }} style={{ marginTop: 9, border: "none", background: COLORS.primary, color: "#fff", borderRadius: 7, padding: "7px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>{message.actionLabel || "Open"}</button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <form onSubmit={(event) => { event.preventDefault(); handleAsk(); }} style={{ padding: 12, borderTop: `1px solid ${COLORS.border}`, display: "flex", gap: 8 }}>
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Ask about CRM work..." style={{ flex: 1, border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: "9px 10px", fontSize: 13 }} />
+        <button type="submit" style={{ border: "none", borderRadius: 8, background: COLORS.primary, color: "#fff", padding: "0 13px", fontWeight: 800, cursor: "pointer" }}>Ask</button>
+      </form>
+    </div>
+  );
+};
+
+const CRMDashboard = ({ leads, proposals, followups, paymentReminders = [], navigate, userOptions = DEFAULT_USER_OPTIONS }) => {
+  const [dateFilter, setDateFilter] = useState("today");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+
+  const getDashboardRecordDate = (record) => {
+    const raw = record.start || record.start_time || record.payment_date || record.paid_at || record.created_at || record.createdAt || record.sent_at || record.sentAt || record.due_date || record.dueDate || record.next_follow_up || record.nextFollowUp || record.last_follow_up || record.lastFollowUp || record.updated_at || record.updatedAt;
+    const parsed = parseDateTimeValue(raw);
+    const fallback = raw ? new Date(raw) : null;
+    const date = parsed || fallback;
+    return date && !Number.isNaN(date.getTime()) ? date : null;
+  };
+
+  const dashboardRange = useMemo(() => {
+    const now = new Date();
+    const startOfDay = (date) => {
+      const copy = new Date(date);
+      copy.setHours(0, 0, 0, 0);
+      return copy;
+    };
+    const endOfDay = (date) => {
+      const copy = new Date(date);
+      copy.setHours(23, 59, 59, 999);
+      return copy;
+    };
+
+    if (dateFilter === "custom") {
+      const startDate = customStart ? startOfDay(new Date(customStart)) : null;
+      const endDate = customEnd ? endOfDay(new Date(customEnd)) : null;
+      return { start: startDate, end: endDate };
+    }
+
+    if (dateFilter === "week") {
+      const start = startOfDay(now);
+      start.setDate(now.getDate() - now.getDay());
+      const end = endOfDay(start);
+      end.setDate(start.getDate() + 6);
+      return { start, end };
+    }
+
+    if (dateFilter === "month") {
+      return { start: new Date(now.getFullYear(), now.getMonth(), 1), end: endOfDay(new Date(now.getFullYear(), now.getMonth() + 1, 0)) };
+    }
+
+    if (dateFilter === "quarter") {
+      const quarterStartMonth = Math.floor(now.getMonth() / 3) * 3;
+      return { start: new Date(now.getFullYear(), quarterStartMonth, 1), end: endOfDay(new Date(now.getFullYear(), quarterStartMonth + 3, 0)) };
+    }
+
+    if (dateFilter === "year") {
+      return { start: new Date(now.getFullYear(), 0, 1), end: endOfDay(new Date(now.getFullYear(), 11, 31)) };
+    }
+
+    return { start: startOfDay(now), end: endOfDay(now) };
+  }, [dateFilter, customStart, customEnd]);
+
+  const isInDashboardRange = (record) => {
+    const date = getDashboardRecordDate(record);
+    if (!date) return dateFilter !== "custom";
+    if (dashboardRange.start && date < dashboardRange.start) return false;
+    if (dashboardRange.end && date > dashboardRange.end) return false;
+    return true;
+  };
+
+  const dateFilterLabel = {
+    today: "Today",
+    week: "This Week",
+    month: "This Month",
+    quarter: "This Quarter",
+    year: "This Year",
+    custom: "Custom Date",
+  }[dateFilter];
+
+  const dashboardLeads = leads.filter(isInDashboardRange);
+  const dashboardProposals = proposals.filter(isInDashboardRange);
+  const dashboardFollowups = followups.filter(isInDashboardRange);
+  const dashboardPaymentReminders = paymentReminders.filter(isInDashboardRange);
+
+  const totalLeads = dashboardLeads.length;
+  const activeLeads = dashboardLeads.filter(l => !l.converted).length;
+  const totalProposalValue = dashboardProposals.reduce((s, p) => s + (Number(p.value) || 0), 0);
+  const acceptedValue = dashboardProposals.filter(p => p.status === "Accepted").reduce((s, p) => s + (Number(p.value) || 0), 0);
+  const pendingFollowups = dashboardFollowups.filter(f => f.status === "Scheduled").length;
+  const todayFollowups = followups.filter(f => f.status === "Scheduled" && isTodayDate(f.start || f.start_time));
+  const scheduleFollowups = dashboardFollowups.filter(f => f.status === "Scheduled");
+  const todaySchedule = scheduleFollowups
+    .map((followup) => ({ ...followup, scheduleDate: parseDateTimeValue(followup.start || followup.start_time) }))
+    .filter((followup) => followup.scheduleDate)
+    .sort((a, b) => a.scheduleDate - b.scheduleDate);
+  const formatScheduleTime = (date) => date.toLocaleTimeString("en-US", { hour: "numeric", minute: date.getMinutes() ? "2-digit" : undefined });
+  const currentCalendarDate = new Date();
+  const calendarMonthLabel = currentCalendarDate.toLocaleString("en-US", { month: "long", year: "numeric" });
+  const calendarYear = currentCalendarDate.getFullYear();
+  const calendarMonth = currentCalendarDate.getMonth();
+  const calendarFirstDay = new Date(calendarYear, calendarMonth, 1);
+  const calendarLastDay = new Date(calendarYear, calendarMonth + 1, 0);
+  const calendarScheduledDays = new Set(
+    scheduleFollowups
+      .map((followup) => parseDateTimeValue(followup.start || followup.start_time))
+      .filter((date) => date && date.getFullYear() === calendarYear && date.getMonth() === calendarMonth)
+      .map((date) => date.getDate())
+  );
+  const calendarDays = [
+    ...Array.from({ length: calendarFirstDay.getDay() }, () => null),
+    ...Array.from({ length: calendarLastDay.getDate() }, (_, index) => index + 1),
+  ];
+  const todayDateNumber = currentCalendarDate.getDate();
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  const overdueFollowups = followups
+    .filter(f => {
+      if (f.status !== "Scheduled") return false;
+      const followupDate = parseDateTimeValue(f.start || f.start_time);
+      return followupDate && followupDate < todayStart;
+    })
+    .sort((a, b) => {
+      const aDate = parseDateTimeValue(a.start || a.start_time)?.getTime() || 0;
+      const bDate = parseDateTimeValue(b.start || b.start_time)?.getTime() || 0;
+      return aDate - bDate;
+    });
+  const overdueByPerson = Object.entries(overdueFollowups.reduce((acc, f) => {
+    const assigned = cleanText(f.assigned || f.assigned_to || "Unassigned", "Unassigned");
+    acc[assigned] = (acc[assigned] || 0) + 1;
+    return acc;
+  }, {})).sort((a, b) => b[1] - a[1]);
+  const reminderText = todayFollowups.map(f => `Call ${f.lead || f.lead_name || "customer"} - ${f.title || "Follow-up"}`).join("\n");
+  const notifyTodayFollowups = async () => {
+    if (!todayFollowups.length || typeof window === "undefined" || !("Notification" in window)) return;
+    const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+    if (permission === "granted") {
+      new Notification(`Today: ${todayFollowups.length} Follow-ups Pending`, { body: reminderText });
+    }
+  };
+  const leaderboard = userOptions.map(u => ({ name: u.value, leads: dashboardLeads.filter(l => l.assigned === u.value).length })).sort((a, b) => b.leads - a.leads);
+  const findLeadByName = (leadName) => {
+    const name = cleanText(leadName, "").toLowerCase();
+    if (!name) return null;
+    return leads.find((lead) => [lead.name, lead.company, lead.lead_name]
+      .some((value) => cleanText(value, "").toLowerCase() === name)) || null;
+  };
+  const getLeadValue = (lead) => parseCurrencyValue(lead?.value || lead?.lead_value || lead?.amount);
+  const getLeadValueByName = (leadName) => getLeadValue(findLeadByName(leadName));
+  const getProposalValue = (proposal) => {
+    const ownValue = parseCurrencyValue(proposal?.value || proposal?.amount);
+    return ownValue || getLeadValueByName(proposal?.lead || proposal?.lead_name || proposal?.customer_name);
+  };
+  const getPaymentValue = (payment) => {
+    const ownValue = parseCurrencyValue(payment?.amount || payment?.value || payment?.proposal_value);
+    return ownValue || getLeadValueByName(payment?.lead || payment?.lead_name || payment?.customer || payment?.customer_name || payment?.company);
+  };
+  const currentYear = new Date().getFullYear();
+  const currentMonthIndex = new Date().getMonth();
+  const chartMonthCount = Math.max(6, currentMonthIndex + 1);
+  const monthNames = Array.from({ length: chartMonthCount }, (_, index) =>
+    new Date(currentYear, index, 1).toLocaleString("en-US", { month: "short" })
+  );
+  const getRecordDate = (record) => {
+    const raw = record.payment_date || record.paid_at || record.created_at || record.createdAt || record.sent_at || record.sentAt || record.due_date || record.dueDate || record.updated_at || record.updatedAt;
+    const parsed = parseDateTimeValue(raw);
+    const fallback = raw ? new Date(raw) : null;
+    const date = parsed || fallback;
+    return date && !Number.isNaN(date.getTime()) ? date : null;
+  };
+  const getChartMonthIndex = (record) => {
+    const date = getDashboardRecordDate(record);
+    return date && date.getFullYear() === currentYear ? date.getMonth() : currentMonthIndex;
+  };
+  const isWonLead = (lead) => cleanText(lead.stage, "").toLowerCase() === "won" || lead.converted;
+  const pipelineGroups = [
+    { stage: "Lead", matches: ["New", "Contacted"] },
+    { stage: "Qualified", matches: ["Qualified"] },
+    { stage: "Proposal", matches: ["Proposal"] },
+    { stage: "Negotiation", matches: ["Negotiation"] },
+    { stage: "Won", matches: ["Won"] },
+  ];
+  const pipelineData = pipelineGroups.map((group) => {
+    const groupLeads = dashboardLeads.filter((lead) => {
+      const stage = cleanText(lead.stage, "New");
+      return group.stage === "Won" ? isWonLead(lead) : group.matches.includes(stage);
+    });
+    return {
+      stage: group.stage,
+      count: groupLeads.length,
+      value: groupLeads.reduce((sum, lead) => sum + getLeadValue(lead), 0),
+    };
+  });
+  const maxPipelineCount = Math.max(1, ...pipelineData.map(item => item.count));
+  const sourceCounts = dashboardLeads.reduce((acc, lead) => {
+    const source = cleanText(lead.source, "Unknown");
+    if (!acc[source]) acc[source] = { count: 0, value: 0 };
+    acc[source].count += 1;
+    acc[source].value += getLeadValue(lead);
+    return acc;
+  }, {});
+  const sourceData = Object.entries(sourceCounts)
+    .map(([name, item]) => ({ name, count: item.count, value: item.value }))
+    .filter(item => item.count > 0)
+    .sort((a, b) => b.count - a.count);
+  const totalSources = sourceData.reduce((sum, item) => sum + item.count, 0) || 1;
+  const getSourcePercentage = (count) => totalSources ? ((count / totalSources) * 100).toFixed(0) : "0";
+  const receivedPaymentRecords = dashboardPaymentReminders
+    .filter((payment) => cleanText(payment.current_stage || payment.stage, "").toLowerCase() === "payment received")
+    .map((payment) => ({ ...payment, chartValue: getPaymentValue(payment) }));
+  const acceptedProposalRecords = dashboardProposals
+    .filter((proposal) => cleanText(proposal.status, "").toLowerCase() === "accepted")
+    .map((proposal) => ({ ...proposal, chartValue: getProposalValue(proposal) }));
+  const wonLeadRecords = dashboardLeads
+    .filter(isWonLead)
+    .map((lead) => ({ ...lead, chartValue: getLeadValue(lead) }));
+  const revenueRecords = receivedPaymentRecords.length
+    ? receivedPaymentRecords
+    : acceptedProposalRecords.length
+      ? acceptedProposalRecords
+      : wonLeadRecords;
+  const revenueTrendData = monthNames.map((month, index) => ({
+    month,
+    revenue: revenueRecords.reduce((sum, record) => getChartMonthIndex(record) === index ? sum + parseCurrencyValue(record.chartValue) : sum, 0),
+  }));
+  const monthlySalesData = monthNames.map((month, index) => {
+    const monthWonLeads = wonLeadRecords.filter((lead) => getChartMonthIndex(lead) === index);
+    return {
+      month,
+      sales: monthWonLeads.length,
+      value: monthWonLeads.reduce((sum, lead) => sum + parseCurrencyValue(lead.chartValue), 0),
+    };
+  });
 
   return (
     <div style={{ padding: 24 }}>
-      <div style={{ marginBottom: 32 }}>
-        <h1 style={{ fontSize: 28, fontWeight: 700, margin: "0 0 8px 0" }}>CRM Dashboard</h1>
-        <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Overview of your sales pipeline, follow-ups, and customer relationships</p>
+      <div style={{ marginBottom: 24, display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
+        <div>
+          <h1 style={{ fontSize: 28, fontWeight: 700, margin: "0 0 8px 0" }}>CRM Dashboard</h1>
+          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Overview of your sales pipeline, follow-ups, and customer relationships</p>
+          <p style={{ fontSize: 12, color: COLORS.neutral, margin: "8px 0 0 0" }}>Showing: {dateFilterLabel}</p>
+        </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", justifyContent: "flex-end", flexWrap: "wrap" }}>
+          {[
+            ["today", "Today"],
+            ["week", "This Week"],
+            ["month", "This Month"],
+            ["quarter", "This Quarter"],
+            ["year", "This Year"],
+            ["custom", "Custom Date"],
+          ].map(([value, label]) => (
+            <button key={value} type="button" onClick={() => setDateFilter(value)} style={{ padding: "8px 10px", borderRadius: 8, border: `1px solid ${dateFilter === value ? COLORS.primary : COLORS.border}`, background: dateFilter === value ? "#dcfce7" : "#fff", color: dateFilter === value ? COLORS.primary : COLORS.neutral, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+              {label}
+            </button>
+          ))}
+          {dateFilter === "custom" && (
+            <>
+              <input type="date" value={customStart} onChange={(event) => setCustomStart(event.target.value)} style={{ ...inputStyle, width: 145 }} />
+              <input type="date" value={customEnd} onChange={(event) => setCustomEnd(event.target.value)} style={{ ...inputStyle, width: 145 }} />
+            </>
+          )}
+        </div>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 16, marginBottom: 32 }}>
         <KPICard icon={Users} label="Active Leads" value={activeLeads} color={COLORS.primary} trend={`${totalLeads} total`} onClick={() => navigate("/crm/leads")} />
         <KPICard icon={FileText} label="Pipeline Value" value={formatCurrency(totalProposalValue)} color={COLORS.secondary} onClick={() => navigate("/crm/proposals")} />
         <KPICard icon={Check} label="Accepted Value" value={formatCurrency(acceptedValue)} color={COLORS.success} onClick={() => navigate("/crm/proposals")} />
-        <KPICard icon={MessageSquare} label="Pending Follow-ups" value={pendingFollowups} color={COLORS.warning} onClick={() => navigate("/crm/followups")} />
+        <KPICard icon={MessageSquare} label="Pending Follow-ups" value={pendingFollowups} color={COLORS.warning} onClick={() => navigate("/crm/follow-ups")} />
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 20 }}>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 20, marginBottom: 20 }}>
+        <DashboardChartCard title="Sales Pipeline" onClick={() => navigate("/crm/leads")}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 14, height: "100%", justifyContent: "center" }}>
+            {pipelineData.map((item, index) => (
+              <div key={item.stage}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginBottom: 6 }}>
+                  <span style={{ fontSize: 13, fontWeight: 700 }}>{item.stage}</span>
+                  <span style={{ fontSize: 12, color: COLORS.neutral }}>{item.count} - {formatCurrency(item.value)}</span>
+                </div>
+                <div style={{ height: 12, borderRadius: 999, background: COLORS.border, overflow: "hidden" }}>
+                  <div style={{ width: `${Math.max(6, (item.count / maxPipelineCount) * 100)}%`, height: "100%", background: DASHBOARD_CHART_COLORS[index], borderRadius: 999 }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </DashboardChartCard>
+
+        <DashboardChartCard title="Revenue Trend" onClick={() => navigate(paymentReminders.length ? "/crm/payment-reminders" : "/crm/proposals")}>
+          <ResponsiveContainer width="100%" height="100%">
+            <ReLineChart data={revenueTrendData} margin={{ top: 8, right: 16, left: 4, bottom: 4 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke={COLORS.border} />
+              <XAxis dataKey="month" tick={{ fontSize: 12 }} />
+              <YAxis tick={{ fontSize: 12 }} tickFormatter={chartCurrencyTick} width={56} />
+              <Tooltip formatter={(value) => [formatCurrency(value), "Revenue"]} labelFormatter={(label) => `${label} ${currentYear}`} />
+              <Line type="monotone" dataKey="revenue" stroke={COLORS.primary} strokeWidth={3} dot={{ r: 4 }} activeDot={{ r: 6 }} />
+            </ReLineChart>
+          </ResponsiveContainer>
+        </DashboardChartCard>
+
+        <DashboardChartCard title="Lead Source" onClick={() => navigate("/crm/sources")}>
+          {sourceData.length === 0 ? (
+            <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: COLORS.neutral }}>No source data</div>
+          ) : (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, height: "100%", alignItems: "center" }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <RePieChart>
+                  <Pie data={sourceData} dataKey="count" nameKey="name" innerRadius={45} outerRadius={82} paddingAngle={2}>
+                    {sourceData.map((entry, index) => <Cell key={entry.name} fill={DASHBOARD_CHART_COLORS[index % DASHBOARD_CHART_COLORS.length]} />)}
+                  </Pie>
+                  <Tooltip formatter={(value, name, item) => [`${value} leads (${getSourcePercentage(value)}%) - ${formatCurrency(item.payload.value)}`, name]} />
+                </RePieChart>
+              </ResponsiveContainer>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {sourceData.slice(0, 6).map((item, index) => (
+                  <div key={item.name} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
+                    <span style={{ width: 10, height: 10, borderRadius: 999, background: DASHBOARD_CHART_COLORS[index % DASHBOARD_CHART_COLORS.length] }} />
+                    <span style={{ flex: 1, fontWeight: 600 }}>{item.name}</span>
+                    <span style={{ color: COLORS.neutral }}>{getSourcePercentage(item.count)}%</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </DashboardChartCard>
+
+        <DashboardChartCard title="Monthly Sales" onClick={() => navigate("/crm/reports")}>
+          <ResponsiveContainer width="100%" height="100%">
+            <ReBarChart data={monthlySalesData} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke={COLORS.border} />
+              <XAxis dataKey="month" tick={{ fontSize: 12 }} />
+              <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
+              <Tooltip formatter={(value, name, item) => name === "sales" ? [`${value} won leads`, "Sales"] : [formatCurrency(item.payload.value), "Value"]} />
+              <Bar dataKey="sales" fill={COLORS.secondary} radius={[6, 6, 0, 0]} />
+            </ReBarChart>
+          </ResponsiveContainer>
+        </DashboardChartCard>
+      </div>
+      {overdueFollowups.length > 0 && (
+        <div style={{ background: COLORS.bgCard, border: "1px solid #fecaca", borderRadius: 12, marginBottom: 20, overflow: "hidden" }}>
+          <div style={{ padding: "16px 20px", borderBottom: "1px solid #fecaca", background: "#fef2f2", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <div>
+              <h3 style={{ fontSize: 15, fontWeight: 700, margin: "0 0 4px 0", color: COLORS.danger }}>Missed: {overdueFollowups.length} overdue follow-ups</h3>
+              <p style={{ fontSize: 12, color: COLORS.neutral, margin: 0 }}>Pending follow-ups scheduled before today.</p>
+            </div>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+              {overdueByPerson.slice(0, 5).map(([person, count]) => (
+                <span key={person} style={{ display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 999, padding: "6px 10px", background: "#fff", border: "1px solid #fecaca", color: COLORS.danger, fontSize: 12, fontWeight: 700 }}>
+                  {person}: {count}
+                </span>
+              ))}
+              <Button size="sm" variant="secondary" icon={MessageSquare} onClick={() => navigate("/crm/follow-ups")}>Open Follow Ups</Button>
+            </div>
+          </div>
+          <div style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
+            {overdueFollowups.slice(0, 6).map(f => (
+              <div key={f.id || `${f.lead || f.lead_name}-${f.start || f.start_time}`} style={{ border: "1px solid #fecaca", borderRadius: 8, padding: 12, background: "#fff" }}>
+                <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>{f.title || "Follow-up"}</div>
+                <div style={{ fontSize: 12, color: COLORS.neutral }}>{f.lead || f.lead_name || "-"}</div>
+                <div style={{ fontSize: 12, color: COLORS.neutral, marginTop: 4 }}>Assigned: {f.assigned || f.assigned_to || "Unassigned"}</div>
+                <div style={{ fontSize: 12, color: COLORS.danger, marginTop: 6 }}>{formatDateTime(f.start || f.start_time)}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {todayFollowups.length > 0 && (
+        <div style={{ background: COLORS.bgCard, border: `1px solid ${COLORS.border}`, borderRadius: 12, marginBottom: 20, overflow: "hidden" }}>
+          <div style={{ padding: "16px 20px", borderBottom: `1px solid ${COLORS.border}`, background: "#fff7ed", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <div>
+              <h3 style={{ fontSize: 15, fontWeight: 700, margin: "0 0 4px 0", color: COLORS.warning }}>Today: {todayFollowups.length} Follow-ups Pending</h3>
+              <p style={{ fontSize: 12, color: COLORS.neutral, margin: 0 }}>CRM reminder, email share, WhatsApp share, and browser notification are ready.</p>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <Button size="sm" variant="secondary" icon={Mail} onClick={() => { window.location.href = `mailto:?subject=Today CRM Follow-ups&body=${encodeURIComponent(reminderText)}`; }}>Email</Button>
+              <Button size="sm" variant="secondary" icon={MessageSquare} onClick={() => window.open(`https://wa.me/?text=${encodeURIComponent(`Today CRM Follow-ups\n${reminderText}`)}`, "_blank")}>WhatsApp</Button>
+              <Button size="sm" icon={AlertCircle} onClick={notifyTodayFollowups}>Browser Notification</Button>
+            </div>
+          </div>
+          <div style={{ padding: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
+            {todayFollowups.slice(0, 6).map(f => (
+              <div key={f.id} style={{ border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: 12, background: COLORS.bg }}>
+                <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>{f.title}</div>
+                <div style={{ fontSize: 12, color: COLORS.neutral }}>{f.lead || f.lead_name || "-"}</div>
+                <div style={{ fontSize: 12, color: COLORS.warning, marginTop: 6 }}>{formatDateTime(f.start || f.start_time)}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 2fr) minmax(320px, 1fr)", gap: 20, alignItems: "start" }}>
         <div style={{ background: COLORS.bgCard, borderRadius: 12, border: `1px solid ${COLORS.border}`, overflow: "hidden" }}>
           <div style={{ padding: "16px 20px", borderBottom: `1px solid ${COLORS.border}`, background: COLORS.bg, display: "flex", justifyContent: "space-between" }}>
             <h3 style={{ fontSize: 14, fontWeight: 700, margin: 0 }}>Recent Leads</h3>
-            <span style={{ fontSize: 12, color: COLORS.neutral }}>{leads.length} total</span>
+            <span style={{ fontSize: 12, color: COLORS.neutral }}>{dashboardLeads.length} in range</span>
           </div>
-          {leads.length === 0 && <div style={{ padding: 32, textAlign: "center", color: COLORS.neutral }}>No leads yet</div>}
-          {leads.slice(0, 5).map((lead, idx) => (
+          {dashboardLeads.length === 0 && <div style={{ padding: 32, textAlign: "center", color: COLORS.neutral }}>No leads for this date range</div>}
+          {dashboardLeads.slice(0, 5).map((lead, idx) => (
             <div key={lead.id} style={{ padding: "14px 20px", borderBottom: idx < 4 ? `1px solid ${COLORS.border}` : "none", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <div>
                 <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{lead.name}</div>
-                <div style={{ fontSize: 12, color: COLORS.neutral }}>{lead.mobile || lead.phone || "—"}</div>
+                <div style={{ fontSize: 12, color: COLORS.neutral }}>{cleanText(lead.mobile || lead.phone)}</div>
               </div>
               <div style={{ textAlign: "right" }}>
                 <div style={{ display: "inline-block", padding: "4px 10px", borderRadius: 6, background: getStageColor(lead.stage), color: getStageTextColor(lead.stage), fontSize: 11, fontWeight: 600, marginBottom: 4 }}>{lead.stage}</div>
@@ -333,6 +1298,51 @@ const CRMDashboard = ({ leads, proposals, followups, navigate }) => {
             </div>
           ))}
         </div>
+        <div style={{ background: COLORS.bgCard, borderRadius: 12, border: `1px solid ${COLORS.border}`, overflow: "hidden" }}>
+          <div style={{ padding: "16px 20px", borderBottom: `1px solid ${COLORS.border}`, background: COLORS.bg, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+            <h3 style={{ fontSize: 14, fontWeight: 700, margin: 0 }}>{dateFilter === "today" ? "Today's Schedule" : `${dateFilterLabel} Schedule`}</h3>
+            <Calendar size={18} color={COLORS.primary} />
+          </div>
+          <div style={{ padding: 16, borderBottom: `1px solid ${COLORS.border}` }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <span style={{ fontSize: 13, fontWeight: 700 }}>{calendarMonthLabel}</span>
+              <button type="button" onClick={() => navigate("/crm/follow-ups")} style={{ border: "none", background: "transparent", color: COLORS.primary, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Open</button>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 6, marginBottom: 8 }}>
+              {["S", "M", "T", "W", "T", "F", "S"].map((day) => (
+                <div key={day} style={{ textAlign: "center", fontSize: 11, fontWeight: 700, color: COLORS.neutral }}>{day}</div>
+              ))}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 6 }}>
+              {calendarDays.map((day, index) => {
+                const isToday = day === todayDateNumber;
+                const hasSchedule = day && calendarScheduledDays.has(day);
+                return (
+                  <div key={`${day || "empty"}-${index}`} style={{ height: 30, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: isToday || hasSchedule ? 700 : 500, color: !day ? "transparent" : isToday ? "#fff" : hasSchedule ? COLORS.primary : COLORS.neutral, background: !day ? "transparent" : isToday ? COLORS.primary : hasSchedule ? "#dcfce7" : COLORS.bg, border: hasSchedule && !isToday ? `1px solid #bbf7d0` : "1px solid transparent" }}>
+                    {day || "."}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+            {todaySchedule.length === 0 ? (
+              <div style={{ padding: "14px 12px", borderRadius: 8, background: COLORS.bg, color: COLORS.neutral, fontSize: 13, textAlign: "center" }}>No follow-ups scheduled for this date range</div>
+            ) : todaySchedule.slice(0, 6).map((followup) => (
+              <button key={followup.id || `${followup.lead || followup.lead_name}-${followup.start || followup.start_time}`} type="button" onClick={() => navigate("/crm/follow-ups")} style={{ border: `1px solid ${COLORS.border}`, background: COLORS.bg, borderRadius: 8, padding: "10px 12px", textAlign: "left", cursor: "pointer", display: "grid", gridTemplateColumns: "58px 1fr", gap: 10, alignItems: "center" }}>
+                <span style={{ fontSize: 12, fontWeight: 800, color: COLORS.warning }}>{formatScheduleTime(followup.scheduleDate)}</span>
+                <span>
+                  <span style={{ display: "block", fontSize: 13, fontWeight: 700, color: "#111827" }}>{followup.title || "Follow-up"}</span>
+                  <span style={{ display: "block", fontSize: 12, color: COLORS.neutral, marginTop: 2 }}>{followup.lead || followup.lead_name || "Customer"}</span>
+                </span>
+              </button>
+            ))}
+            {todaySchedule.length > 6 && (
+              <button type="button" onClick={() => navigate("/crm/follow-ups")} style={{ border: "none", background: "transparent", color: COLORS.primary, fontSize: 12, fontWeight: 700, cursor: "pointer" }}>View {todaySchedule.length - 6} more</button>
+            )}
+          </div>
+        </div>
+
         <div style={{ background: COLORS.bgCard, borderRadius: 12, border: `1px solid ${COLORS.border}`, overflow: "hidden" }}>
           <div style={{ padding: "16px 20px", borderBottom: `1px solid ${COLORS.border}`, background: COLORS.bg }}>
             <h3 style={{ fontSize: 14, fontWeight: 700, margin: 0 }}>Team Performance</h3>
@@ -353,25 +1363,55 @@ const CRMDashboard = ({ leads, proposals, followups, navigate }) => {
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // ENHANCED LEADS PAGE
-// ═══════════════════════════════════════════════════════════════════════════
-const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead, onConvertLead, onAddFollowup, onRefresh }) => {
+// ---------------------------------------------------------------------------
+const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, onAddLead, onImportLeads, onEditLead, onDeleteLead, onConvertLead, onAiCall, onAddFollowup, onRefresh }) => {
   const [showModal, setShowModal] = useState(false);
   const [showFollowupModal, setShowFollowupModal] = useState(false);
   const [viewLead, setViewLead] = useState(null);
   const [selectedLead, setSelectedLead] = useState(null);
+  const [openActionMenuId, setOpenActionMenuId] = useState(null);
+  const [stageUpdatingId, setStageUpdatingId] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterStage, setFilterStage] = useState("");
   const [filterSource, setFilterSource] = useState("");
   const [filterAssigned, setFilterAssigned] = useState("");
   const [editingId, setEditingId] = useState(null);
-  const [loading, setLoading] = useState(false);
   
+  useEffect(() => {
+    if (!openActionMenuId) return undefined;
+
+    const closeMenu = () => setOpenActionMenuId(null);
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") closeMenu();
+    };
+
+    document.addEventListener("click", closeMenu);
+    document.addEventListener("keydown", closeOnEscape);
+
+    return () => {
+      document.removeEventListener("click", closeMenu);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [openActionMenuId]);
+  const [loading, setLoading] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importRows, setImportRows] = useState([]);
+  const [importErrors, setImportErrors] = useState([]);
+  const [importFileName, setImportFileName] = useState("");
+  const [importDuplicateWarnings, setImportDuplicateWarnings] = useState([]);
+  const [importDuplicateRowIndexes, setImportDuplicateRowIndexes] = useState([]);
+  const [isImporting, setIsImporting] = useState(false);
+  const [showDuplicatesModal, setShowDuplicatesModal] = useState(false);
+  const fileInputRef = useRef(null);
+  
+  const defaultUser = firstUserValue(userOptions);
+
   const blankForm = {
     name: "", contact: "", email: "", phone: "", company: "", source: "Website",
-    stage: "New", value: "", assigned: USERS[0], notes: "", location: "", industry: "", converted: false,
-    contactType: "Lead", entityType: "Individual",
+    stage: "New", value: "", assigned: defaultUser, notes: "", location: "", industry: "", converted: false,
+    contactType: "Lead", entityType: "Individual", contactId: "", prefix: "", firstName: "", middleName: "", lastName: "", businessName: "", altPhone: "", landline: "", dob: "", lifeStage: "Lead",
     taxNumber: "", address1: "", address2: "", city: "", state: "", country: "", zipCode: "",
     landmark: "", streetName: "", buildingNumber: "", additionalNumber: "",
     customFields: {},
@@ -383,7 +1423,7 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
 
   const [fuForm, setFuForm] = useState({
     title: "", type: "Call", category: "Sales", status: "Scheduled",
-    assigned: USERS[0], start: "", end: "", desc: "", isRecurring: false, recurringDays: 7
+    assigned: defaultUser, start: "", end: "", desc: "", isRecurring: false, recurringDays: 7
   });
 
   const filteredLeads = useMemo(() =>
@@ -393,19 +1433,221 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
       return match && (!filterStage || l.stage === filterStage) && (!filterSource || l.source === filterSource) && (!filterAssigned || l.assigned === filterAssigned);
     }), [leads, searchTerm, filterStage, filterSource, filterAssigned]);
 
+  const duplicateGroups = useMemo(() => {
+    const normalize = (value) => String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const normalizePhone = (value) => String(value || "").replace(/\D/g, "");
+    const buckets = new Map();
+    const addToBucket = (key, label, lead) => {
+      if (!key || key.endsWith(":")) return;
+      if (!buckets.has(key)) buckets.set(key, { key, label, items: [] });
+      buckets.get(key).items.push(lead);
+    };
+
+    leads.forEach((lead) => {
+      const phone = normalizePhone(lead.mobile || lead.phone);
+      const email = normalize(lead.email);
+      const name = normalize(lead.name);
+      const company = normalize(lead.company);
+      if (phone.length >= 6) addToBucket(`phone:${phone}`, `Same phone: ${lead.mobile || lead.phone}`, lead);
+      if (email && email.includes("@")) addToBucket(`email:${email}`, `Same email: ${lead.email}`, lead);
+      if (name && company) addToBucket(`name-company:${name}:${company}`, `Same name and company: ${lead.name} / ${lead.company}`, lead);
+    });
+
+    const scoreLead = (lead) =>
+      (lead.stage === "Won" ? 100 : 0) +
+      (lead.converted ? 80 : 0) +
+      (Number(lead.value) > 0 ? 20 : 0) +
+      (lead.email ? 8 : 0) +
+      (lead.mobile || lead.phone ? 6 : 0) +
+      (lead.company ? 4 : 0);
+
+    return Array.from(buckets.values())
+      .map((group) => {
+        const unique = Array.from(new Map(group.items.map((lead) => [lead.id, lead])).values());
+        const sorted = unique.sort((a, b) => scoreLead(b) - scoreLead(a) || Number(a.id || 0) - Number(b.id || 0));
+        return { ...group, items: sorted, keeper: sorted[0], extras: sorted.slice(1) };
+      })
+      .filter((group) => group.items.length > 1);
+  }, [leads]);
+
   const resetForm = () => { setFormData(blankForm); setEditingId(null); setShowMoreInfo(false); setShowContactPersons(false); };
 
+  const resetImport = () => {
+    setImportRows([]);
+    setImportErrors([]);
+    setImportDuplicateWarnings([]);
+    setImportDuplicateRowIndexes([]);
+    setImportFileName("");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
+
+
+  const buildImportDuplicateCheck = (rowsToCheck) => {
+    const normalize = (value) => String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const normalizePhone = (value) => String(value || "").replace(/\D/g, "");
+    const warnings = [];
+    const duplicateIndexes = new Set();
+    const seen = new Map();
+    const addSeen = (key, item) => {
+      if (!key) return;
+      seen.set(key, item);
+    };
+
+    leads.forEach((lead) => {
+      const item = { source: "existing CRM", name: lead.name, company: lead.company, phone: lead.mobile || lead.phone, email: lead.email };
+      const phone = normalizePhone(item.phone);
+      const email = normalize(item.email);
+      const name = normalize(item.name);
+      const company = normalize(item.company);
+      if (phone.length >= 6) addSeen("phone:" + phone, item);
+      if (email && email.includes("@")) addSeen("email:" + email, item);
+      if (name && company) addSeen("namecompany:" + name + "|" + company, item);
+    });
+
+    rowsToCheck.forEach((lead, index) => {
+      const item = { source: "import row " + (index + 2), name: lead.name, company: lead.company, phone: lead.mobile || lead.phone, email: lead.email };
+      const phone = normalizePhone(item.phone);
+      const email = normalize(item.email);
+      const name = normalize(item.name);
+      const company = normalize(item.company);
+      const checks = [
+        phone.length >= 6 ? ["same phone", "phone:" + phone] : null,
+        email && email.includes("@") ? ["same email", "email:" + email] : null,
+        name && company ? ["same name and company", "namecompany:" + name + "|" + company] : null,
+      ].filter(Boolean);
+
+      const reasons = [];
+      let firstMatch = null;
+      checks.forEach(([reason, key]) => {
+        const match = seen.get(key);
+        if (match) {
+          reasons.push(reason);
+          if (!firstMatch) firstMatch = match;
+        }
+      });
+
+      if (reasons.length) {
+        duplicateIndexes.add(index);
+        warnings.push(item.source + ": " + item.name + " skipped because it matches " + firstMatch.source + " (" + firstMatch.name + ") by " + reasons.join(", "));
+        return;
+      }
+
+      checks.forEach(([, key]) => addSeen(key, item));
+    });
+
+    return { warnings: [...new Set(warnings)], duplicateIndexes: Array.from(duplicateIndexes) };
+  };
+  const handleImportFile = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setImportFileName(file.name);
+    try {
+      const data = await file.arrayBuffer();
+      const workbook = XLSX.read(data, { type: "array" });
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      const rows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+      const parsed = parseLeadImportRows(rows, defaultUser);
+      const duplicateCheck = buildImportDuplicateCheck(parsed.leads);
+      setImportRows(parsed.leads);
+      setImportErrors(parsed.errors);
+      setImportDuplicateWarnings(duplicateCheck.warnings);
+      setImportDuplicateRowIndexes(duplicateCheck.duplicateIndexes);
+    } catch (err) {
+      setImportRows([]);
+      setImportDuplicateWarnings([]);
+      setImportDuplicateRowIndexes([]);
+      setImportErrors(["Could not read this file. Please upload a valid CSV, XLS, or XLSX file."]);
+    }
+  };
+
+  const handleImportSave = async () => {
+    if (!importRows.length) { alert("No valid leads to import"); return; }
+    const duplicateIndexSet = new Set(importDuplicateRowIndexes);
+    const rowsToImport = importRows.filter((_, index) => !duplicateIndexSet.has(index));
+    if (!rowsToImport.length) { alert("All rows are duplicates. No new leads to import."); return; }
+    if (importDuplicateWarnings.length) {
+      const message = [
+        `${importDuplicateRowIndexes.length} duplicate row(s) will be skipped.`,
+        "",
+        ...importDuplicateWarnings.slice(0, 10).map((warning) => `- ${warning}`),
+        importDuplicateWarnings.length > 10 ? `+ ${importDuplicateWarnings.length - 10} more duplicate warnings` : "",
+        "",
+        `Import ${rowsToImport.length} new lead(s) now?`
+      ].filter(Boolean).join("\n");
+      if (!window.confirm(message)) return;
+    }
+    setIsImporting(true);
+    setLoading(true);
+    try {
+      const result = await onImportLeads(rowsToImport);
+      alert(`Imported ${result.imported} leads${importDuplicateRowIndexes.length ? `, ${importDuplicateRowIndexes.length} duplicate rows skipped` : ""}${result.failed ? `, ${result.failed} failed` : ""}${result.emailFailed ? `, ${result.emailFailed} email notifications failed` : ""}.`);
+      setShowImportModal(false);
+      resetImport();
+    } catch (err) {
+      alert("Import failed: " + err.message);
+    } finally { setLoading(false); setIsImporting(false); }
+  };
+
+  const downloadLeadTemplate = () => exportCSV(leadImportTemplateRows, "lead-import-template.csv");
+
   const openEdit = (lead) => {
-    setFormData({ ...blankForm, ...lead, phone: lead.phone || lead.mobile || "" });
+    setFormData(normalizeLeadForForm(lead, blankForm));
     setEditingId(lead.id);
     setShowModal(true);
   };
 
+  const findLeadDuplicateWarnings = (leadName) => {
+    const normalize = (value) => String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const normalizePhone = (value) => String(value || "").replace(/\D/g, "");
+    const phone = normalizePhone(formData.phone || formData.mobile);
+    const email = normalize(formData.email);
+    const name = normalize(leadName);
+    const company = normalize(formData.entityType === "Business" ? (formData.company || formData.businessName || leadName) : formData.company);
+
+    return leads
+      .filter((lead) => String(lead.id) !== String(editingId || ""))
+      .map((lead) => {
+        const reasons = [];
+        const leadPhone = normalizePhone(lead.mobile || lead.phone);
+        const leadEmail = normalize(lead.email);
+        const leadNameNorm = normalize(lead.name);
+        const leadCompany = normalize(lead.company);
+        if (phone && leadPhone && phone === leadPhone) reasons.push("same phone");
+        if (email && leadEmail && email === leadEmail) reasons.push("same email");
+        if (name && company && name === leadNameNorm && company === leadCompany) reasons.push("same name and company");
+        return reasons.length ? { lead, reasons } : null;
+      })
+      .filter(Boolean);
+  };
+
   const handleSave = async () => {
-  if (!formData.name || !formData.phone) { alert("Lead Name and Phone are required"); return; }
+  const leadName = formData.entityType === "Business"
+    ? (formData.businessName || formData.company || formData.name || "").trim()
+    : ([formData.prefix, formData.firstName, formData.middleName, formData.lastName].filter(Boolean).join(" ") || formData.name || "").trim();
+  if (!leadName || !formData.phone) { alert("Name and Mobile are required"); return; }
+  const duplicateWarnings = findLeadDuplicateWarnings(leadName);
+  if (duplicateWarnings.length) {
+    const message = [
+      "Possible duplicate lead found before saving:",
+      "",
+      ...duplicateWarnings.slice(0, 5).map(({ lead, reasons }) => `- ${lead.name} / ${lead.company || "-"} / ${lead.mobile || lead.phone || "-"} (${reasons.join(", ")})`),
+      duplicateWarnings.length > 5 ? `+ ${duplicateWarnings.length - 5} more duplicate matches` : "",
+      "",
+      "Do you still want to save this lead?"
+    ].filter(Boolean).join("\n");
+    if (!window.confirm(message)) return;
+  }
   setLoading(true);
   try {
-    const payload = { ...formData, mobile: formData.phone, value: Number(formData.value) || 0 };
+    const payload = {
+      ...formData,
+      name: leadName,
+      mobile: formData.phone,
+      company: formData.entityType === "Business" ? (formData.company || formData.businessName || leadName) : formData.company,
+      contact: formData.contact || [formData.firstName, formData.lastName].filter(Boolean).join(" "),
+      contactType: formData.contactType || formData.lifeStage || "Lead",
+      value: Number(formData.value) || 0,
+    };
     if (editingId) { await onEditLead(editingId, payload); }
     else { await onAddLead(payload); }
     setShowModal(false); resetForm(); onRefresh();
@@ -419,6 +1661,24 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
     try { await onDeleteLead(id); onRefresh(); }
     catch (err) { alert("Error: " + err.message); }
     finally { setLoading(false); }
+  };
+
+  const handleDeleteDuplicateExtras = async (group) => {
+    const ids = group.extras.map((lead) => lead.id).filter(Boolean);
+    if (!ids.length) return;
+    if (!window.confirm(`Delete ${ids.length} duplicate lead(s) and keep "${group.keeper?.name || "main lead"}"?`)) return;
+    setLoading(true);
+    try {
+      for (const id of ids) {
+        await onDeleteLead(id);
+      }
+      await onRefresh();
+      alert(`Deleted ${ids.length} duplicate lead(s).`);
+    } catch (err) {
+      alert("Error deleting duplicates: " + err.message);
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleConvert = async (id) => {
@@ -440,7 +1700,7 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
   };
   const openFollowupModal = (lead) => {
     setSelectedLead(lead);
-    setFuForm({ title: "", type: "Call", category: "Sales", status: "Scheduled", assigned: USERS[0], start: "", end: "", desc: "", isRecurring: false, recurringDays: 7 });
+    setFuForm({ title: "", type: "Call", category: "Sales", status: "Scheduled", assigned: defaultUser, start: "", end: "", desc: "", isRecurring: false, recurringDays: 7 });
     setShowFollowupModal(true);
   };
 
@@ -448,21 +1708,142 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
     if (!fuForm.title || !fuForm.start) { alert("Title and Start Time are required"); return; }
     setLoading(true);
     try {
-      await onAddFollowup({ ...fuForm, lead: selectedLead.name });
+      await onAddFollowup({ ...fuForm, start: toDateTimeLocalValue(fuForm.start), end: toDateTimeLocalValue(fuForm.end), lead: selectedLead.name });
       setShowFollowupModal(false);
       onRefresh();
     } catch (err) { alert("Error: " + err.message); }
     finally { setLoading(false); }
   };
 
-  return (
+ 
+
+
+  const getInlineStageOptions = (stage) => {
+    const currentStage = stage || "New";
+    if (currentStage === "Won" || currentStage === "Lost") return [currentStage];
+
+    const currentIndex = LEAD_STAGE_FLOW.indexOf(currentStage);
+    const options = currentIndex >= 0
+      ? [currentStage, LEAD_STAGE_FLOW[currentIndex + 1]].filter(Boolean)
+      : [currentStage];
+
+    if (!options.includes("Lost")) options.push("Lost");
+    return Array.from(new Set(options));
+  };
+
+  const buildStageUpdatePayload = (lead, nextStage) => {
+    const existing = normalizeLeadForForm(lead, blankForm);
+    const individualName = [existing.prefix, existing.firstName, existing.middleName, existing.lastName]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    const leadName = existing.entityType === "Business"
+      ? (existing.businessName || existing.company || existing.name || lead.name || "").trim()
+      : (individualName || existing.name || lead.name || "").trim();
+
+    return {
+      ...existing,
+      stage: nextStage,
+      name: leadName,
+      mobile: existing.phone || lead.mobile || lead.phone || "",
+      company: existing.entityType === "Business" ? (existing.company || existing.businessName || leadName) : existing.company,
+      contact: existing.contact || [existing.firstName, existing.lastName].filter(Boolean).join(" "),
+      contactType: existing.contactType || existing.lifeStage || "Lead",
+      value: Number(existing.value) || 0,
+    };
+  };
+
+  const handleInlineStageChange = async (lead, nextStage) => {
+    if (!nextStage || nextStage === lead.stage) return;
+    if (nextStage === "Won") {
+      alert("Accept a proposal first. Won leads now move to Payments automatically.");
+      return;
+    }
+
+    setStageUpdatingId(lead.id);
+    try {
+      await onEditLead(lead.id, buildStageUpdatePayload(lead, nextStage));
+    } catch (error) {
+      alert("Error updating lead stage: " + error.message);
+    } finally {
+      setStageUpdatingId(null);
+    }
+  };
+
+  const handleAiCall = (lead) => {
+    if (typeof onAiCall !== "function") {
+      alert("AI Call is not configured for this page.");
+      return;
+    }
+    onAiCall(lead);
+  };
+  const runLeadAction = (action) => {
+    setOpenActionMenuId(null);
+    action();
+  };
+
+  const leadActionMenuButtonStyle = {
+    width: 34,
+    height: 34,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    border: `1px solid ${COLORS.border}`,
+    borderRadius: 6,
+    background: "#fff",
+    color: COLORS.text,
+    cursor: "pointer",
+    fontSize: 22,
+    lineHeight: 1
+  };
+
+  const leadActionMenuStyle = {
+    position: "absolute",
+    top: 38,
+    right: 0,
+    zIndex: 80,
+    width: 230,
+    padding: 6,
+    background: "#fff",
+    border: `1px solid ${COLORS.border}`,
+    borderRadius: 8,
+    boxShadow: "0 14px 32px rgba(15, 23, 42, 0.16)"
+  };
+
+  const leadActionMenuItemStyle = {
+    width: "100%",
+    display: "flex",
+    alignItems: "center",
+    gap: 9,
+    padding: "9px 10px",
+    border: "none",
+    borderRadius: 6,
+    background: "transparent",
+    color: COLORS.text,
+    cursor: "pointer",
+    fontSize: 13,
+    textAlign: "left"
+  };
+
+  const leadActionDangerItemStyle = {
+    ...leadActionMenuItemStyle,
+    color: COLORS.danger
+  };
+
+ return (
     <div style={{ padding: 24 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
         <div>
           <h1 style={{ fontSize: 24, fontWeight: 700, margin: "0 0 4px 0" }}>Leads Management</h1>
-          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Manage all your sales leads · {filteredLeads.length} records</p>
+          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Manage all your sales leads - {filteredLeads.length} records</p>
         </div>
-        <Button icon={Plus} onClick={() => { resetForm(); setShowModal(true); }}>Add Lead</Button>
+                <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <Button variant="secondary" icon={AlertCircle} onClick={() => setShowDuplicatesModal(true)}>
+            Duplicates{duplicateGroups.length ? ` (${duplicateGroups.length})` : ""}
+          </Button>
+          <Button variant="secondary" icon={Upload} onClick={() => { resetImport(); setShowImportModal(true); }}>Import CSV / Excel</Button>
+          <Button icon={Plus} onClick={() => { resetForm(); setShowModal(true); }}>Add Lead</Button>
+        </div>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 12, marginBottom: 16 }}>
@@ -483,7 +1864,7 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
         <FilterGroup label="Search">
           <div style={{ position: "relative" }}>
             <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: COLORS.neutral }} />
-            <input placeholder="Search leads…" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, width: 220, paddingLeft: 32 }} />
+            <input placeholder="Search leads..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, width: 220, paddingLeft: 32 }} />
           </div>
         </FilterGroup>
         <FilterGroup label="Stage">
@@ -498,13 +1879,13 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
         </FilterGroup>
         <FilterGroup label="Assigned">
           <select value={filterAssigned} onChange={e => setFilterAssigned(e.target.value)} style={{ ...inputStyle, width: 160 }}>
-            <option value="">All</option>{USERS.map(o => <option key={o}>{o}</option>)}
+            <option value="">All</option>{userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         </FilterGroup>
-        <button onClick={() => { setFilterStage(""); setFilterSource(""); setFilterAssigned(""); setSearchTerm(""); }} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>✕ Clear</button>
+        <button onClick={() => { setFilterStage(""); setFilterSource(""); setFilterAssigned(""); setSearchTerm(""); }} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>X Clear</button>
         <div style={{ marginLeft: "auto", marginTop: 16 }}>
           <Button variant="secondary" size="sm" icon={Download}
-            onClick={() => exportCSV([["Name", "Company", "Phone", "Email", "Location", "Industry", "Source", "Stage", "Value", "Assigned", "Status"], ...filteredLeads.map(l => [l.name, l.company||"—", l.mobile||l.phone||"—", l.email||"—", l.location||"—", l.industry||"—", l.source, l.stage, l.value||0, l.assigned, l.converted ? "Customer" : "Active"])], "leads.csv")}>
+            onClick={() => exportCSV([["Name", "Company", "Phone", "Email", "Location", "Industry", "Source", "Stage", "Value", "Assigned", "Status"], ...filteredLeads.map(l => [l.name, l.company||"-", l.mobile||l.phone||"-", l.email||"-", l.location||"-", l.industry||"-", l.source, l.stage, l.value||0, l.assigned, l.converted ? "Customer" : "Active"])], "leads.csv")}>
             Export
           </Button>
         </div>
@@ -523,15 +1904,39 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
   return (
                   <tr key={lead.id}>
                     <Td><span style={{ fontWeight: 600 }}>{lead.name}</span></Td>
-                    <Td>{lead.company || "—"}</Td>
-                    <Td style={{ fontSize: 12, color: COLORS.neutral }}>{lead.location || "—"}</Td>
-                    <Td>{lead.mobile || lead.phone || "—"}</Td>
-                    <Td style={{ color: COLORS.secondary }}>{lead.email || "—"}</Td>
+                    <Td>{cleanText(lead.company)}</Td>
+                    <Td style={{ fontSize: 12, color: COLORS.neutral }}>{cleanText(lead.location)}</Td>
+                    <Td>{cleanText(lead.mobile || lead.phone)}</Td>
+                    <Td style={{ color: COLORS.secondary }}>{cleanText(lead.email)}</Td>
                     <Td><span style={{ padding: "3px 8px", borderRadius: 6, background: "#f3f4f6", color: "#374151", fontSize: 11, fontWeight: 600 }}>{lead.source}</span></Td>
-                    <Td><span style={{ padding: "4px 10px", borderRadius: 6, background: getStageColor(lead.stage), color: getStageTextColor(lead.stage), fontSize: 12, fontWeight: 600 }}>{lead.stage}</span></Td>
-                    <Td style={{ fontWeight: 700 }}>{lead.value ? formatCurrency(lead.value) : "—"}</Td>
+                    <Td>
+                      <select
+                        value={lead.stage || "New"}
+                        onChange={(event) => handleInlineStageChange(lead, event.target.value)}
+                        disabled={stageUpdatingId === lead.id || lead.stage === "Won"}
+                        title={lead.stage === "Won" ? "Won is controlled by accepted proposal and payments" : "Update lead stage"}
+                        style={{
+                          ...inputStyle,
+                          minWidth: 132,
+                          height: 34,
+                          padding: "4px 8px",
+                          borderRadius: 8,
+                          background: getStageColor(lead.stage),
+                          color: getStageTextColor(lead.stage),
+                          fontSize: 12,
+                          fontWeight: 700,
+                          cursor: lead.stage === "Won" ? "not-allowed" : "pointer",
+                          opacity: stageUpdatingId === lead.id ? 0.65 : 1,
+                        }}
+                      >
+                        {getInlineStageOptions(lead.stage).map((stage) => (
+                          <option key={stage} value={stage}>{stage}</option>
+                        ))}
+                      </select>
+                    </Td>
+                    <Td style={{ fontWeight: 700 }}>{lead.value ? formatCurrency(lead.value) : "-"}</Td>
                     <Td><div style={{ display: "flex", alignItems: "center", gap: 6 }}><Avatar name={lead.assigned} size={28} /><span style={{ fontSize: 11, color: COLORS.neutral }}>{lead.assigned?.split(" ")[0]}</span></div></Td>
-                  <Td style={{ fontSize: 12, color: COLORS.neutral }}>{lastFu ? formatDateTime(lastFu.start) : "—"}</Td>
+                  <Td style={{ fontSize: 12, color: COLORS.neutral }}>{lastFu ? formatDateTime(lastFu.start) : "-"}</Td>
 <Td>
   <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
     {upcomingFu && <span style={{ fontSize: 12, color: COLORS.neutral }}>{formatDateTime(upcomingFu.start)}</span>}
@@ -540,11 +1945,40 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
 </Td>
                     <Td>{lead.converted ? <StatusBadge status="Customer" /> : <StatusBadge status="Active" />}</Td>
                     <Td>
-                      <div style={{ display: "flex", gap: 6 }}>
-                        <button onClick={() => setViewLead(lead)} style={{ background: "none", border: "none", cursor: "pointer", color: COLORS.secondary, padding: "4px 6px" }} title="View"><Eye size={15} /></button>
-                        <button onClick={() => openEdit(lead)} style={{ background: "none", border: "none", cursor: "pointer", color: COLORS.warning, padding: "4px 6px" }} title="Edit"><Edit2 size={15} /></button>
-                        {!lead.converted && <button onClick={() => handleConvert(lead.id)} style={{ background: "none", border: "none", cursor: "pointer", color: COLORS.success, padding: "4px 6px" }} title="Convert"><ArrowRightLeft size={15} /></button>}
-                        <button onClick={() => handleDelete(lead.id)} style={{ background: "none", border: "none", cursor: "pointer", color: COLORS.danger, padding: "4px 6px" }} title="Delete"><Trash2 size={15} /></button>
+                      <div style={{ position: "relative", display: "inline-flex" }}>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setOpenActionMenuId(openActionMenuId === lead.id ? null : lead.id);
+                          }}
+                          style={leadActionMenuButtonStyle}
+                          title="More actions"
+                          aria-label={`More actions for ${lead.name || "lead"}`}
+                        >
+                          ⋮
+                        </button>
+                        {openActionMenuId === lead.id && (
+                          <div style={leadActionMenuStyle} onClick={(event) => event.stopPropagation()}>
+                            <button type="button" style={leadActionMenuItemStyle} onClick={() => runLeadAction(() => setViewLead(lead))}>
+                              <Eye size={15} /> View
+                            </button>
+                            <button type="button" style={leadActionMenuItemStyle} onClick={() => runLeadAction(() => openEdit(lead))}>
+                              <Edit2 size={15} /> Edit
+                            </button>
+                            <button type="button" style={leadActionMenuItemStyle} onClick={() => runLeadAction(() => handleAiCall(lead))}>
+                              <Phone size={15} /> AI Call
+                            </button>
+                            {!lead.converted && (
+                              <button type="button" style={leadActionMenuItemStyle} onClick={() => runLeadAction(() => alert("Accept a proposal first. Won leads now move to Payments automatically."))}>
+                                <ArrowRightLeft size={15} /> Accept proposal to convert
+                              </button>
+                            )}
+                            <button type="button" style={leadActionDangerItemStyle} onClick={() => runLeadAction(() => handleDelete(lead.id))}>
+                              <Trash2 size={15} /> Delete
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </Td>
                   </tr>
@@ -554,20 +1988,121 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
         </table>
       </TableCard>
 
-      {/* Add/Edit Lead Modal */}
-      <Modal title={editingId ? "Edit Lead" : "Add Lead"} open={showModal} onClose={() => { setShowModal(false); resetForm(); }} maxWidth={800}>
-        <div style={{ marginBottom: 20, display: "flex", gap: 24, alignItems: "center" }}>
-          <span style={{ fontSize: 13, fontWeight: 600 }}>Contact Type:</span>
-          {["Individual", "Business"].map(t => (
-            <label key={t} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
-              <input type="radio" name="entityType" checked={formData.entityType === t} onChange={() => setFormData({ ...formData, entityType: t })} />
-              {t}
-            </label>
+      {/* Duplicate Leads Modal */}
+      <Modal title="Duplicate Leads" open={showDuplicatesModal} onClose={() => setShowDuplicatesModal(false)} maxWidth={900}>
+        <div style={{ display: "grid", gap: 14, marginBottom: 20 }}>
+          <div style={{ background: "#f8fafc", border: `1px solid ${COLORS.border}`, borderRadius: 8, padding: 12, fontSize: 13, color: COLORS.neutral }}>
+            Duplicate check uses same phone, same email, or same lead name with company. The first record shown is kept; only the extra records in that group are deleted.
+          </div>
+          {duplicateGroups.length === 0 ? (
+            <div style={{ textAlign: "center", padding: 28, color: COLORS.neutral, border: `1px dashed ${COLORS.border}`, borderRadius: 8 }}>
+              No duplicate leads found.
+            </div>
+          ) : duplicateGroups.map((group) => (
+            <div key={group.key} style={{ border: `1px solid ${COLORS.border}`, borderRadius: 10, overflow: "hidden", background: COLORS.bgCard }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", padding: "12px 14px", background: COLORS.bg }}>
+                <div>
+                  <div style={{ fontWeight: 800, fontSize: 13 }}>{group.label}</div>
+                  <div style={{ fontSize: 12, color: COLORS.neutral }}>{group.items.length} matching leads found</div>
+                </div>
+                <Button size="sm" variant="danger" icon={Trash2} onClick={() => handleDeleteDuplicateExtras(group)} disabled={loading}>
+                  Delete {group.extras.length} duplicate{group.extras.length === 1 ? "" : "s"}
+                </Button>
+              </div>
+              <div style={{ overflowX: "auto" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                  <thead><tr>{["Action", "Name", "Company", "Phone", "Email", "Stage", "Assigned"].map(h => <Th key={h}>{h}</Th>)}</tr></thead>
+                  <tbody>
+                    {group.items.map((lead) => (
+                      <tr key={lead.id}>
+                        <Td><StatusBadge status={lead.id === group.keeper?.id ? "Keep" : "Duplicate"} /></Td>
+                        <Td><span style={{ fontWeight: 700 }}>{lead.name}</span></Td>
+                        <Td>{cleanText(lead.company)}</Td>
+                        <Td>{cleanText(lead.mobile || lead.phone)}</Td>
+                        <Td style={{ color: COLORS.secondary }}>{cleanText(lead.email)}</Td>
+                        <Td>{lead.stage}</Td>
+                        <Td>{lead.assigned || "-"}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           ))}
         </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+          <Button variant="secondary" onClick={() => setShowDuplicatesModal(false)}>Close</Button>
+        </div>
+      </Modal>
 
-        <LeadFormSection formData={formData} setFormData={setFormData} title="Lead Information" />
-        <AdditionalInfoSection formData={formData} setFormData={setFormData} />
+      {/* Import Leads Modal */}
+      <Modal title="Import Leads" open={showImportModal} onClose={() => { setShowImportModal(false); resetImport(); }} maxWidth={850} preventClose={isImporting}>
+        <div style={{ display: "grid", gap: 16, marginBottom: 20 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>Upload CSV, XLS, or XLSX file</div>
+              <div style={{ fontSize: 12, color: COLORS.neutral }}>Required columns: Lead Name and Phone. Other columns are optional.</div>
+            </div>
+            <Button variant="secondary" size="sm" icon={Download} onClick={downloadLeadTemplate}>Template</Button>
+          </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,.xls,.xlsx"
+            onChange={handleImportFile}
+            style={inputStyle}
+          />
+          {importFileName && <div style={{ fontSize: 12, color: COLORS.neutral }}>Selected: {importFileName}</div>}
+          {isImporting && (
+            <div style={{ background: "#eef6ff", border: "1px solid #bfdbfe", borderRadius: 8, padding: 12, fontSize: 13, fontWeight: 700, color: "#1d4ed8" }}>
+              Importing leads... please wait until the process completes.
+            </div>
+          )}
+          {importDuplicateWarnings.length > 0 && (
+            <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 8, padding: 12 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: COLORS.danger, marginBottom: 6 }}>Duplicate leads found before import</div>
+              {importDuplicateWarnings.slice(0, 8).map((warning) => <div key={warning} style={{ fontSize: 12, color: COLORS.danger }}>{warning}</div>)}
+              {importDuplicateWarnings.length > 8 && <div style={{ fontSize: 12, color: COLORS.danger }}>+ {importDuplicateWarnings.length - 8} more</div>}
+            </div>
+          )}
+          {importErrors.length > 0 && (
+            <div style={{ background: "#fff7ed", border: "1px solid #fed7aa", borderRadius: 8, padding: 12 }}>
+              <div style={{ fontSize: 13, fontWeight: 700, color: COLORS.warning, marginBottom: 6 }}>Skipped rows / warnings</div>
+              {importErrors.slice(0, 6).map((err) => <div key={err} style={{ fontSize: 12, color: COLORS.warning }}>{err}</div>)}
+              {importErrors.length > 6 && <div style={{ fontSize: 12, color: COLORS.warning }}>+ {importErrors.length - 6} more</div>}
+            </div>
+          )}
+          {importRows.length > 0 && (
+            <div style={{ border: `1px solid ${COLORS.border}`, borderRadius: 8, overflow: "hidden" }}>
+              <div style={{ padding: "10px 12px", background: COLORS.bg, fontSize: 13, fontWeight: 700 }}>Preview: {Math.max(importRows.length - importDuplicateRowIndexes.length, 0)} leads ready{importDuplicateRowIndexes.length ? `, ${importDuplicateRowIndexes.length} duplicates skipped` : ""}</div>
+              <div style={{ overflowX: "auto", maxHeight: 260 }}>
+                <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                  <thead><tr>{["Import", "Name", "Phone", "Company", "Email", "Source", "Stage", "Value", "Assigned"].map(h => <Th key={h}>{h}</Th>)}</tr></thead>
+                  <tbody>
+                    {importRows.slice(0, 8).map((lead, idx) => {
+                      const isDuplicate = importDuplicateRowIndexes.includes(idx);
+                      return (
+                        <tr key={`${lead.name}-${idx}`} style={{ background: isDuplicate ? "#fef2f2" : "transparent" }}>
+                          <Td>{isDuplicate ? "Skip duplicate" : "Import"}</Td><Td>{lead.name}</Td><Td>{lead.phone}</Td><Td>{lead.company || "-"}</Td><Td>{lead.email || "-"}</Td><Td>{lead.source}</Td><Td>{lead.stage}</Td><Td>{formatCurrency(lead.value)}</Td><Td>{lead.assigned}</Td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+          <Button variant="secondary" onClick={() => { if (!isImporting) { setShowImportModal(false); resetImport(); } }} disabled={loading}>Cancel</Button>
+          <Button onClick={handleImportSave} disabled={loading || importRows.length === 0}>{isImporting ? "Importing..." : "Import Leads"}</Button>
+        </div>
+      </Modal>
+
+      {/* Add/Edit Lead Modal */}
+      <Modal title={editingId ? "Edit Lead" : "Add a new contact"} open={showModal} onClose={() => { setShowModal(false); resetForm(); }} maxWidth={900}>
+        <LeadFormSection formData={formData} setFormData={setFormData} title="Lead Information" userOptions={userOptions} />
+        <AdditionalInfoSection formData={formData} setFormData={setFormData} userOptions={userOptions} />
 
         {/* More Informations (collapsible) */}
         <div style={{ marginBottom: 24 }}>
@@ -654,7 +2189,7 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
       </Modal>
 
       {/* Add Follow-up Modal */}
-      <Modal title={`Add Follow-up — ${selectedLead?.name || ""}`} open={showFollowupModal} onClose={() => setShowFollowupModal(false)} maxWidth={750}>
+      <Modal title={`Add Follow-up - ${selectedLead?.name || ""}`} open={showFollowupModal} onClose={() => setShowFollowupModal(false)} maxWidth={750}>
         <div style={{ display: "grid", gap: 14, marginBottom: 20 }}>
           <div>
             <label style={labelStyle}>Title *</label>
@@ -675,19 +2210,22 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-            <div>
-              <label style={labelStyle}>Start Time *</label>
-              <input type="datetime-local" value={fuForm.start} onChange={e => setFuForm({ ...fuForm, start: e.target.value })} style={inputStyle} />
-            </div>
-            <div>
-              <label style={labelStyle}>End Time</label>
-              <input type="datetime-local" value={fuForm.end} onChange={e => setFuForm({ ...fuForm, end: e.target.value })} style={inputStyle} />
-            </div>
+            <DateTimeFields
+              label="Start Time *"
+              value={fuForm.start}
+              onChange={(value) => setFuForm({ ...fuForm, start: value })}
+              required
+            />
+            <DateTimeFields
+              label="End Time"
+              value={fuForm.end}
+              onChange={(value) => setFuForm({ ...fuForm, end: value })}
+            />
           </div>
           <div>
             <label style={labelStyle}>Assigned To</label>
             <select value={fuForm.assigned} onChange={e => setFuForm({ ...fuForm, assigned: e.target.value })} style={inputStyle}>
-              {USERS.map(o => <option key={o}>{o}</option>)}
+              {userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </div>
           <div>
@@ -712,7 +2250,7 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
         {viewLead && (
           <div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px 24px", marginBottom: 20 }}>
-              {[["Name", viewLead.name], ["Company", viewLead.company || "—"], ["Phone", viewLead.mobile || viewLead.phone || "—"], ["Email", viewLead.email || "—"], ["Location", viewLead.location || "—"], ["Industry", viewLead.industry || "—"], ["Source", viewLead.source || "—"], ["Stage", viewLead.stage], ["Value", viewLead.value ? formatCurrency(viewLead.value) : "—"], ["Assigned", viewLead.assigned], ["Status", viewLead.converted ? "Customer" : "Active"]].map(([label, val]) => (
+              {[["Name", viewLead.name], ["Company", viewLead.company || "-"], ["Phone", viewLead.mobile || viewLead.phone || "-"], ["Email", viewLead.email || "-"], ["Location", viewLead.location || "-"], ["Industry", viewLead.industry || "-"], ["Source", viewLead.source || "-"], ["Stage", viewLead.stage], ["Value", viewLead.value ? formatCurrency(viewLead.value) : "-"], ["Assigned", viewLead.assigned], ["Status", viewLead.converted ? "Customer" : "Active"]].map(([label, val]) => (
                 <div key={label}>
                   <div style={{ fontSize: 11, color: COLORS.neutral, textTransform: "uppercase", fontWeight: 600, marginBottom: 4 }}>{label}</div>
                   <div style={{ fontSize: 13, fontWeight: 500 }}>{val}</div>
@@ -731,41 +2269,63 @@ const LeadsPage = ({ leads, followups = [], onAddLead, onEditLead, onDeleteLead,
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // ENHANCED FOLLOW-UPS PAGE
-// ═══════════════════════════════════════════════════════════════════════════
-const FollowUpsPage = ({ followups, leads, onAddFollowup, onEditFollowup, onDeleteFollowup, onMarkComplete, onRefresh }) => {
+// ---------------------------------------------------------------------------
+const FollowUpsPage = ({ followups, leads, userOptions = DEFAULT_USER_OPTIONS, onAddFollowup, onEditFollowup, onDeleteFollowup, onMarkComplete, onRefresh }) => {
   const [showModal, setShowModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [filterType, setFilterType] = useState("");
   const [filterCategory, setFilterCategory] = useState("");
+  const [filterAssigned, setFilterAssigned] = useState("");
   const [loading, setLoading] = useState(false);
+  const defaultUser = firstUserValue(userOptions);
+
   const blankForm = {
     lead: "", title: "", type: "Call", category: "Sales", status: "Scheduled",
-    assigned: USERS[0], start: "", end: "", desc: "", isRecurring: false, recurringDays: 7
+    assigned: defaultUser, start: "", end: "", desc: "", isRecurring: false, recurringDays: 7
   };
  const [formData, setFormData] = useState(blankForm);
 const [editingId, setEditingId] = useState(null);
 const openEditFollowup = (f) => {
-  setFormData({ lead: f.lead || f.lead_name || "", title: f.title, type: f.type, category: f.category, status: f.status, assigned: f.assigned, start: f.start ? f.start.slice(0,16) : "", end: f.end ? f.end.slice(0,16) : "", desc: f.desc || "", isRecurring: false, recurringDays: 7 });
+  setFormData({ lead: f.lead || f.lead_name || "", title: f.title, type: f.type, category: f.category, status: f.status, assigned: f.assigned, start: toDateTimeLocalValue(f.start || f.start_time), end: toDateTimeLocalValue(f.end || f.end_time), desc: f.desc || "", isRecurring: false, recurringDays: 7 });
   setEditingId(f.id);
   setShowModal(true);
 };
+
+  const assignedFilterOptions = useMemo(() => {
+    const seen = new Set();
+    const options = [];
+    const addOption = (value, label = value) => {
+      const normalized = cleanText(value, "");
+      if (!normalized) return;
+      const key = normalized.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      options.push({ value: normalized, label: cleanText(label || normalized, normalized) });
+    };
+
+    userOptions.forEach(option => addOption(option.value, option.label));
+    followups.forEach(f => addOption(f.assigned));
+    return options;
+  }, [userOptions, followups]);
 
   const filtered = useMemo(() =>
     followups.filter(f => {
       const q = searchTerm.toLowerCase();
       const match = !q || [f.lead, f.lead_name, f.title, f.assigned].some(v => (v || "").toLowerCase().includes(q));
-      return match && (!filterStatus || f.status === filterStatus) && (!filterType || f.type === filterType) && (!filterCategory || f.category === filterCategory);
-    }), [followups, searchTerm, filterStatus, filterType, filterCategory]);
+      const assignedMatch = !filterAssigned || cleanText(f.assigned, "") === filterAssigned;
+      return match && (!filterStatus || f.status === filterStatus) && (!filterType || f.type === filterType) && (!filterCategory || f.category === filterCategory) && assignedMatch;
+    }), [followups, searchTerm, filterStatus, filterType, filterCategory, filterAssigned]);
 
 const handleSave = async () => {
     if (!formData.title || !formData.lead) { alert("Title and Lead are required"); return; }
     setLoading(true);
     try {
-      if (editingId) { await onEditFollowup(editingId, formData); }
-      else { await onAddFollowup(formData); }
+      const payload = { ...formData, start: toDateTimeLocalValue(formData.start), end: toDateTimeLocalValue(formData.end) };
+      if (editingId) { await onEditFollowup(editingId, payload); }
+      else { await onAddFollowup(payload); }
       setShowModal(false); setFormData(blankForm); setEditingId(null); onRefresh();
     }
     catch (err) { alert("Error: " + err.message); }
@@ -796,7 +2356,7 @@ const handleSave = async () => {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
         <div>
           <h1 style={{ fontSize: 24, fontWeight: 700, margin: "0 0 4px 0" }}>Follow-ups Management</h1>
-          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Schedule and track follow-up activities · {filtered.length} records</p>
+          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Schedule and track follow-up activities - {filtered.length} records</p>
         </div>
         <Button icon={Plus} onClick={() => { setFormData(blankForm); setShowModal(true); }}>Add Follow-up</Button>
       </div>
@@ -815,7 +2375,7 @@ const handleSave = async () => {
         <FilterGroup label="Search">
           <div style={{ position: "relative" }}>
             <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: COLORS.neutral }} />
-            <input placeholder="Search…" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, width: 200, paddingLeft: 32 }} />
+            <input placeholder="Search..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, width: 200, paddingLeft: 32 }} />
           </div>
         </FilterGroup>
         <FilterGroup label="Status">
@@ -833,7 +2393,13 @@ const handleSave = async () => {
             <option value="">All</option>{FOLLOW_UP_CATEGORIES.map(o => <option key={o}>{o}</option>)}
           </select>
         </FilterGroup>
-        <button onClick={() => { setFilterStatus(""); setFilterType(""); setFilterCategory(""); setSearchTerm(""); }} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>✕ Clear</button>
+        <FilterGroup label="Assigned">
+          <select value={filterAssigned} onChange={e => setFilterAssigned(e.target.value)} style={{ ...inputStyle, width: 190 }}>
+            <option value="">All</option>
+            {assignedFilterOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </FilterGroup>
+        <button onClick={() => { setFilterStatus(""); setFilterType(""); setFilterCategory(""); setFilterAssigned(""); setSearchTerm(""); }} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>X Clear</button>
       </FilterBar>
 
       <TableCard title="All Follow-ups" count={filtered.length}>
@@ -845,7 +2411,7 @@ const handleSave = async () => {
             {filtered.length === 0 ? <NoData cols={8} /> :
               filtered.map(f => (
                 <tr key={f.id}>
-                  <Td style={{ fontWeight: 600 }}>{f.lead || f.lead_name || "—"}</Td>
+                  <Td style={{ fontWeight: 600 }}>{f.lead || f.lead_name || "-"}</Td>
                   <Td>{f.title}</Td>
                   <Td><StatusBadge status={f.type} /></Td>
                   <Td><span style={{ padding: "3px 8px", borderRadius: 6, background: COLORS.bg, fontSize: 11, fontWeight: 600 }}>{f.category}</span></Td>
@@ -892,19 +2458,22 @@ const handleSave = async () => {
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-            <div>
-              <label style={labelStyle}>Start Time *</label>
-              <input type="datetime-local" value={formData.start} onChange={e => setFormData({ ...formData, start: e.target.value })} style={inputStyle} />
-            </div>
-            <div>
-              <label style={labelStyle}>End Time</label>
-              <input type="datetime-local" value={formData.end} onChange={e => setFormData({ ...formData, end: e.target.value })} style={inputStyle} />
-            </div>
+            <DateTimeFields
+              label="Start Time *"
+              value={formData.start}
+              onChange={(value) => setFormData({ ...formData, start: value })}
+              required
+            />
+            <DateTimeFields
+              label="End Time"
+              value={formData.end}
+              onChange={(value) => setFormData({ ...formData, end: value })}
+            />
           </div>
           <div>
             <label style={labelStyle}>Assigned To</label>
             <select value={formData.assigned} onChange={e => setFormData({ ...formData, assigned: e.target.value })} style={inputStyle}>
-              {USERS.map(o => <option key={o}>{o}</option>)}
+              {userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </div>
           <div>
@@ -927,9 +2496,44 @@ const handleSave = async () => {
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // ENHANCED PROPOSALS PAGE
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
+const buildStandardProposalBody = ({ leadName, value, dueDate }) => {
+  const customer = cleanText(leadName, 'Customer');
+  const amount = formatCurrency(parseCurrencyValue(value));
+  const validity = dueDate ? formatDate(dueDate) : '7 days from quotation date';
+  return `
+    <p>Dear ${customer},</p>
+    <p>Thank you for your enquiry. Please find our standard quotation for your requirement.</p>
+    <table style="width:100%; border-collapse:collapse; margin:12px 0; font-size:13px;">
+      <tbody>
+        <tr><td style="border:1px solid #e5e7eb; padding:8px; font-weight:600;">Customer / Lead</td><td style="border:1px solid #e5e7eb; padding:8px;">${customer}</td></tr>
+        <tr><td style="border:1px solid #e5e7eb; padding:8px; font-weight:600;">Quotation Value</td><td style="border:1px solid #e5e7eb; padding:8px;"><strong>${amount}</strong></td></tr>
+        <tr><td style="border:1px solid #e5e7eb; padding:8px; font-weight:600;">Validity</td><td style="border:1px solid #e5e7eb; padding:8px;">${validity}</td></tr>
+      </tbody>
+    </table>
+    <p><strong>Scope of Work</strong></p>
+    <ul>
+      <li>Requirement review and confirmation</li>
+      <li>Solution setup / implementation as discussed</li>
+      <li>Testing, handover, and basic user guidance</li>
+      <li>Support as per agreed terms</li>
+    </ul>
+    <p><strong>Terms</strong></p>
+    <ul>
+      <li>Taxes, hosting, third-party charges, and custom changes will be billed as applicable.</li>
+      <li>Delivery timeline starts after confirmation and receipt of required documents.</li>
+    </ul>
+    <p>Kindly review and confirm so we can proceed with the next step.</p>
+    <p>Regards,<br/>Manod Technologies</p>
+  `;
+};
+
+const isStandardProposalBody = (body = '') => {
+  const text = String(body || '');
+  return !text || text.includes('Thank you for your enquiry') || text.includes('Quotation Value') || text.includes('Estimated value:');
+};
 const RichTextEditor = ({ value, onChange }) => {
   const editorRef = React.useRef(null);
 
@@ -942,7 +2546,7 @@ const RichTextEditor = ({ value, onChange }) => {
     if (editorRef.current && editorRef.current.innerHTML !== value) {
       editorRef.current.innerHTML = value || "";
     }
-  }, []);
+  }, [value]);
 
   return (
     <div style={{ border: `1px solid ${COLORS.border}`, borderRadius: 6, overflow: "hidden" }}>
@@ -950,12 +2554,12 @@ const RichTextEditor = ({ value, onChange }) => {
         <button type="button" onMouseDown={e => { e.preventDefault(); exec("bold"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer", fontWeight: 700 }}>B</button>
         <button type="button" onMouseDown={e => { e.preventDefault(); exec("italic"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer", fontStyle: "italic" }}>I</button>
         <button type="button" onMouseDown={e => { e.preventDefault(); exec("underline"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer", textDecoration: "underline" }}>U</button>
-        <button type="button" onMouseDown={e => { e.preventDefault(); exec("justifyLeft"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>⬅</button>
-        <button type="button" onMouseDown={e => { e.preventDefault(); exec("justifyCenter"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>↔</button>
-        <button type="button" onMouseDown={e => { e.preventDefault(); exec("justifyRight"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>➡</button>
-        <button type="button" onMouseDown={e => { e.preventDefault(); exec("insertUnorderedList"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>• List</button>
+        <button type="button" onMouseDown={e => { e.preventDefault(); exec("justifyLeft"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>Left</button>
+        <button type="button" onMouseDown={e => { e.preventDefault(); exec("justifyCenter"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>Center</button>
+        <button type="button" onMouseDown={e => { e.preventDefault(); exec("justifyRight"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>Right</button>
+        <button type="button" onMouseDown={e => { e.preventDefault(); exec("insertUnorderedList"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>- List</button>
         <button type="button" onMouseDown={e => { e.preventDefault(); exec("insertOrderedList"); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>1. List</button>
-        <button type="button" onMouseDown={e => { e.preventDefault(); const url = prompt("Enter URL:"); if (url) exec("createLink", url); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>🔗</button>
+        <button type="button" onMouseDown={e => { e.preventDefault(); const url = prompt("Enter URL:"); if (url) exec("createLink", url); }} style={{ padding: "4px 8px", border: `1px solid ${COLORS.border}`, borderRadius: 4, background: "white", cursor: "pointer" }}>Link</button>
       </div>
       <div
         ref={editorRef}
@@ -967,17 +2571,49 @@ const RichTextEditor = ({ value, onChange }) => {
   );
 };
 
-const ProposalsPage = ({ proposals, leads, onAddProposal, onEditProposal, onDeleteProposal, onStatusChange, onSendProposal, onRefresh }) => {
+const ProposalsPage = ({ proposals, leads, userOptions = DEFAULT_USER_OPTIONS, onAddProposal, onEditProposal, onDeleteProposal, onStatusChange, onSendProposal, onRefresh }) => {
   const [showModal, setShowModal] = useState(false);
   const [viewProposal, setViewProposal] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [filterAssigned, setFilterAssigned] = useState("");
   const [loading, setLoading] = useState(false);
-  const [formData, setFormData] = useState({ lead: "", subject: "", sentBy: USERS[0], value: "", status: "Draft", dueDate: "", cc: "", bcc: "", body: "" });
-const [editingId, setEditingId] = useState(null);
+  const defaultUser = firstUserValue(userOptions);
+  const [formData, setFormData] = useState({ lead: "", subject: "", sentBy: defaultUser, value: "", status: "Draft", dueDate: "", cc: "", bcc: "", body: "" });
+  const [editingId, setEditingId] = useState(null);
+  const findLeadByName = (leadName) => {
+    const name = cleanText(leadName, "").toLowerCase();
+    if (!name) return null;
+    return leads.find((lead) => cleanText(lead.name, "").toLowerCase() === name) || null;
+  };
+  const getLeadValueByName = (leadName) => parseCurrencyValue(findLeadByName(leadName)?.value);
+  const getEffectiveProposalValue = (proposal) => {
+    const proposalValue = parseCurrencyValue(proposal?.value);
+    return proposalValue || getLeadValueByName(proposal?.lead || proposal?.lead_name);
+  };
+  const applyProposalTemplate = (nextData, force = false) => {
+    const shouldUpdateBody = force || isStandardProposalBody(nextData.body);
+    const subject = nextData.subject || (nextData.lead ? `Quotation: ${nextData.lead}` : 'Quotation');
+    const linkedLeadValue = getLeadValueByName(nextData.lead);
+    const enteredValue = parseCurrencyValue(nextData.value);
+    const effectiveValue = enteredValue || linkedLeadValue;
+    const value = effectiveValue ? String(effectiveValue) : (nextData.value || "");
+    return {
+      ...nextData,
+      value,
+      subject,
+      body: shouldUpdateBody ? buildStandardProposalBody({ leadName: nextData.lead, value, dueDate: nextData.dueDate }) : nextData.body,
+    };
+  };
+  const openCreateProposal = () => {
+    setFormData(applyProposalTemplate({ lead: "", subject: "", sentBy: defaultUser, value: "", status: "Draft", dueDate: "", cc: "", bcc: "", body: "" }, true));
+    setEditingId(null);
+    setShowModal(true);
+  };
   const openEditProposal = (p) => {
-    setFormData({ lead: p.lead || p.lead_name || "", subject: p.subject, sentBy: p.sentBy || p.sent_by, value: p.value || "", status: p.status, dueDate: p.dueDate || p.due_date || "", cc: p.cc || "", bcc: p.bcc || "", body: p.body || "" });
+    const leadName = p.lead || p.lead_name || "";
+    const nextData = { lead: leadName, subject: p.subject, sentBy: p.sentBy || p.sent_by, value: getEffectiveProposalValue(p) || "", status: p.status, dueDate: p.dueDate || p.due_date || "", cc: p.cc || "", bcc: p.bcc || "", body: p.body || "" };
+    setFormData(applyProposalTemplate(nextData));
     setEditingId(p.id);
     setShowModal(true);
   };
@@ -988,19 +2624,21 @@ const [editingId, setEditingId] = useState(null);
       return match && (!filterStatus || p.status === filterStatus) && (!filterAssigned || p.sentBy === filterAssigned);
     }), [proposals, searchTerm, filterStatus, filterAssigned]);
 
-  const totalValue = filtered.reduce((s, p) => s + (Number(p.value) || 0), 0);
-  const acceptedValue = filtered.filter(p => p.status === "Accepted").reduce((s, p) => s + (Number(p.value) || 0), 0);
-  const pendingValue = filtered.filter(p => ["Sent", "Viewed"].includes(p.status)).reduce((s, p) => s + (Number(p.value) || 0), 0);
+  const totalValue = filtered.reduce((s, p) => s + getEffectiveProposalValue(p), 0);
+  const acceptedValue = filtered.filter(p => p.status === "Accepted").reduce((s, p) => s + getEffectiveProposalValue(p), 0);
+  const pendingValue = filtered.filter(p => ["Sent", "Viewed"].includes(p.status)).reduce((s, p) => s + getEffectiveProposalValue(p), 0);
+  const proposalLeadOptions = useMemo(() => leads.filter((lead) => lead?.stage === "Proposal"), [leads]);
 
  const handleSave = async () => {
     if (!formData.lead || !formData.subject) { alert("Lead and Subject are required"); return; }
     setLoading(true);
     try {
-      const payload = { ...formData, value: Number(formData.value) || 0 };
+      const templated = applyProposalTemplate(formData, true);
+      const payload = { ...templated, value: parseCurrencyValue(templated.value) };
       if (editingId) { await onEditProposal(editingId, payload); }
       else { await onAddProposal(payload); }
       setShowModal(false);
-      setFormData({ lead: "", subject: "", sentBy: USERS[0], value: "", status: "Draft", dueDate: "", cc: "", bcc: "", body: "" });
+      setFormData({ lead: "", subject: "", sentBy: defaultUser, value: "", status: "Draft", dueDate: "", cc: "", bcc: "", body: "" });
       setEditingId(null);
       onRefresh();
     } catch (err) { alert("Error: " + err.message); }
@@ -1036,7 +2674,7 @@ const [editingId, setEditingId] = useState(null);
           <h1 style={{ fontSize: 24, fontWeight: 700, margin: "0 0 4px 0" }}>Proposals</h1>
           <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Manage sales proposals and templates</p>
         </div>
-        <Button icon={Plus} onClick={() => setShowModal(true)}>Create Proposal</Button>
+        <Button icon={Plus} onClick={openCreateProposal}>Create Proposal</Button>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16, marginBottom: 24 }}>
@@ -1052,7 +2690,7 @@ const [editingId, setEditingId] = useState(null);
         <FilterGroup label="Search">
           <div style={{ position: "relative" }}>
             <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: COLORS.neutral }} />
-            <input placeholder="Search…" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, width: 200, paddingLeft: 32 }} />
+            <input placeholder="Search..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, width: 200, paddingLeft: 32 }} />
           </div>
         </FilterGroup>
         <FilterGroup label="Status">
@@ -1062,14 +2700,14 @@ const [editingId, setEditingId] = useState(null);
         </FilterGroup>
         <FilterGroup label="Sent By">
           <select value={filterAssigned} onChange={e => setFilterAssigned(e.target.value)} style={{ ...inputStyle, width: 160 }}>
-            <option value="">All</option>{USERS.map(o => <option key={o}>{o}</option>)}
+            <option value="">All</option>{userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         </FilterGroup>
-        <button onClick={() => { setFilterStatus(""); setFilterAssigned(""); setSearchTerm(""); }} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>✕ Clear</button>
+        <button onClick={() => { setFilterStatus(""); setFilterAssigned(""); setSearchTerm(""); }} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>X Clear</button>
       </FilterBar>
 
       <TableCard title="All Proposals" count={filtered.length}
-onExport={() => exportCSV([["Lead", "Subject", "Value", "Status", "Sent By", "Due Date"], ...filtered.map(p => [p.lead||p.lead_name, p.subject, p.value, p.status, p.sentBy||p.sent_by, p.dueDate||p.due_date||"—"])], "proposals.csv")}>        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+onExport={() => exportCSV([["Lead", "Subject", "Value", "Status", "Sent By", "Due Date"], ...filtered.map(p => [p.lead||p.lead_name, p.subject, p.value, p.status, p.sentBy||p.sent_by, p.dueDate||p.due_date||"-"])], "proposals.csv")}>        <table style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead><tr>{["Lead", "Subject", "Value", "Status", "Due Date", "Sent By", "Actions"].map(h => <Th key={h}>{h}</Th>)}</tr></thead>
           <tbody>
             {filtered.length === 0 ? <NoData cols={7} /> :
@@ -1077,10 +2715,10 @@ onExport={() => exportCSV([["Lead", "Subject", "Value", "Status", "Sent By", "Du
                 <tr key={p.id}>
                   <Td style={{ fontWeight: 600 }}>{p.lead || p.lead_name}</Td>
                   <Td>{p.subject}</Td>
-                  <Td style={{ fontWeight: 700 }}>{formatCurrency(p.value)}</Td>
+                  <Td style={{ fontWeight: 700 }}>{formatCurrency(getEffectiveProposalValue(p))}</Td>
                   <Td><StatusBadge status={p.status} /></Td>
 <Td style={{ fontSize: 12, color: COLORS.neutral }}>{formatDate(p.dueDate || p.due_date)}</Td>
-                  <Td>{p.sentBy || p.sent_by || "—"}</Td>
+                  <Td>{cleanText(p.sentBy || p.sent_by)}</Td>
                 <Td>
                     <div style={{ display: "flex", gap: 4 }}>
                       <button onClick={() => setViewProposal(p)} style={{ background: "none", border: "none", cursor: "pointer", color: COLORS.secondary, padding: "4px 6px" }} title="View"><Eye size={15} /></button>
@@ -1097,12 +2735,12 @@ onExport={() => exportCSV([["Lead", "Subject", "Value", "Status", "Sent By", "Du
         </table>
       </TableCard>
 
-      <Modal title={editingId ? "Edit Proposal" : "Create Proposal"} open={showModal} onClose={() => { setShowModal(false); setFormData({ lead: "", subject: "", sentBy: USERS[0], value: "", status: "Draft", dueDate: "", cc: "", bcc: "", body: "" }); setEditingId(null); }} maxWidth={850}>
+      <Modal title={editingId ? "Edit Proposal" : "Create Proposal"} open={showModal} onClose={() => { setShowModal(false); setFormData({ lead: "", subject: "", sentBy: defaultUser, value: "", status: "Draft", dueDate: "", cc: "", bcc: "", body: "" }); setEditingId(null); }} maxWidth={850}>
         <div style={{ display: "grid", gap: 14, marginBottom: 20 }}>
           <div>
             <label style={labelStyle}>Customer/Lead *</label>
-            <input list="propLeads" value={formData.lead} onChange={e => setFormData({ ...formData, lead: e.target.value })} style={inputStyle} placeholder="Type or select a lead" />
-            <datalist id="propLeads">{leads.map(l => <option key={l.id} value={l.name} />)}</datalist>
+            <input list="propLeads" value={formData.lead} onChange={e => setFormData(applyProposalTemplate({ ...formData, lead: e.target.value, subject: e.target.value ? `Quotation: ${e.target.value}` : "" }, true))} style={inputStyle} placeholder="Type or select a Proposal stage lead" />
+            <datalist id="propLeads">{proposalLeadOptions.map(l => <option key={l.id} value={l.name} />)}</datalist>
           </div>
           <div>
             <label style={labelStyle}>Subject *</label>
@@ -1124,20 +2762,20 @@ onExport={() => exportCSV([["Lead", "Subject", "Value", "Status", "Sent By", "Du
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
             <div>
-              <label style={labelStyle}>Value (₹)</label>
-              <input type="number" value={formData.value} onChange={e => setFormData({ ...formData, value: e.target.value })} style={inputStyle} placeholder="0" />
+              <label style={labelStyle}>Value (INR)</label>
+              <input type="number" value={formData.value} onChange={e => setFormData(applyProposalTemplate({ ...formData, value: e.target.value }))} style={inputStyle} placeholder="0" />
             </div>
             <div>
               <label style={labelStyle}>Sent By</label>
               <select value={formData.sentBy} onChange={e => setFormData({ ...formData, sentBy: e.target.value })} style={inputStyle}>
-                {USERS.map(o => <option key={o}>{o}</option>)}
+                {userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
             <div>
               <label style={labelStyle}>Due Date</label>
-              <input type="date" value={formData.dueDate} onChange={e => setFormData({ ...formData, dueDate: e.target.value })} style={inputStyle} />
+              <input type="date" value={formData.dueDate} onChange={e => setFormData(applyProposalTemplate({ ...formData, dueDate: e.target.value }))} style={inputStyle} />
             </div>
             <div>
               <label style={labelStyle}>Status</label>
@@ -1157,7 +2795,7 @@ onExport={() => exportCSV([["Lead", "Subject", "Value", "Status", "Sent By", "Du
         {viewProposal && (
           <div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px 24px", marginBottom: 20 }}>
-              {[["Lead", viewProposal.lead || viewProposal.lead_name || "—"], ["Subject", viewProposal.subject], ["Value", formatCurrency(viewProposal.value)], ["Status", viewProposal.status], ["Due Date", formatDate(viewProposal.dueDate || viewProposal.due_date)], ["Sent By", viewProposal.sentBy || viewProposal.sent_by || "—"], ["CC", viewProposal.cc || "—"], ["BCC", viewProposal.bcc || "—"]].map(([label, val]) => (
+              {[["Lead", viewProposal.lead || viewProposal.lead_name || "-"], ["Subject", viewProposal.subject], ["Value", formatCurrency(getEffectiveProposalValue(viewProposal))], ["Status", viewProposal.status], ["Due Date", formatDate(viewProposal.dueDate || viewProposal.due_date)], ["Sent By", viewProposal.sentBy || viewProposal.sent_by || "-"], ["CC", viewProposal.cc || "-"], ["BCC", viewProposal.bcc || "-"]].map(([label, val]) => (
                 <div key={label}>
                   <div style={{ fontSize: 11, color: COLORS.neutral, textTransform: "uppercase", fontWeight: 600, marginBottom: 4 }}>{label}</div>
                   <div style={{ fontSize: 13, fontWeight: 500 }}>{val}</div>
@@ -1181,9 +2819,9 @@ onExport={() => exportCSV([["Lead", "Subject", "Value", "Status", "Sent By", "Du
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // ENHANCED CONTACTS PAGE
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 const ContactsPage = ({ contacts, leads, onAddContact, onDeleteContact, onRefresh }) => {
   const [showModal, setShowModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
@@ -1225,7 +2863,7 @@ const ContactsPage = ({ contacts, leads, onAddContact, onDeleteContact, onRefres
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
         <div>
           <h1 style={{ fontSize: 24, fontWeight: 700, margin: "0 0 4px 0" }}>Contacts Management</h1>
-          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Customer contacts and stakeholders · {filtered.length} records</p>
+          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Customer contacts and stakeholders - {filtered.length} records</p>
         </div>
         <Button icon={Plus} onClick={() => setShowModal(true)}>Add Contact</Button>
       </div>
@@ -1234,14 +2872,14 @@ const ContactsPage = ({ contacts, leads, onAddContact, onDeleteContact, onRefres
         <FilterGroup label="Search">
           <div style={{ position: "relative" }}>
             <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: COLORS.neutral }} />
-            <input placeholder="Search contacts…" value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, width: 220, paddingLeft: 32 }} />
+            <input placeholder="Search contacts..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, width: 220, paddingLeft: 32 }} />
           </div>
         </FilterGroup>
-        <button onClick={() => setSearchTerm("")} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>✕ Clear</button>
+        <button onClick={() => setSearchTerm("")} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>X Clear</button>
       </FilterBar>
 
       <TableCard title="All Contacts" count={filtered.length}
-        onExport={() => exportCSV([["First Name", "Last Name", "Email", "Mobile", "Phone", "Department", "Designation", "Linked Lead", "Life Stage", "Status"], ...filtered.map(c => [c.firstName||c.first_name, c.lastName||c.last_name, c.email, c.mobile, c.phone||"—", c.department||"—", c.designation||"—", c.linkedLead||c.linked_lead||"—", c.lifeStage||c.life_stage||"—", c.active||c.is_active ? "Active" : "Inactive"])], "contacts.csv")}>
+        onExport={() => exportCSV([["First Name", "Last Name", "Email", "Mobile", "Phone", "Department", "Designation", "Linked Lead", "Life Stage", "Status"], ...filtered.map(c => [c.firstName||c.first_name, c.lastName||c.last_name, c.email, c.mobile, c.phone||"-", c.department||"-", c.designation||"-", c.linkedLead||c.linked_lead||"-", c.lifeStage||c.life_stage||"-", c.active||c.is_active ? "Active" : "Inactive"])], "contacts.csv")}>
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
           <thead><tr>{["Name", "Email", "Mobile", "Department", "Designation", "Linked Lead", "Life Stage", "Status", "Actions"].map(h => <Th key={h}>{h}</Th>)}</tr></thead>
           <tbody>
@@ -1255,11 +2893,11 @@ const ContactsPage = ({ contacts, leads, onAddContact, onDeleteContact, onRefres
                     </div>
                   </Td>
                   <Td style={{ color: COLORS.secondary }}>{c.email}</Td>
-                  <Td>{c.mobile || "—"}</Td>
-                  <Td>{c.department || "—"}</Td>
+                  <Td>{cleanText(c.mobile)}</Td>
+                  <Td>{cleanText(c.department)}</Td>
                   <Td><span style={{ padding: "3px 8px", borderRadius: 6, background: COLORS.bg, fontSize: 11, fontWeight: 600 }}>{c.designation || "User"}</span></Td>
-                 <Td>{c.linkedLead || c.linked_lead || "—"}</Td>
-                  <Td>{c.lifeStage || c.life_stage || "—"}</Td>
+                 <Td>{cleanText(c.linkedLead || c.linked_lead)}</Td>
+                  <Td>{cleanText(c.lifeStage || c.life_stage)}</Td>
                   <Td><StatusBadge status={c.active || c.is_active ? "Active" : "Inactive"} /></Td>
                   <Td><button onClick={() => handleDelete(c.id)} style={{ background: "none", border: "none", cursor: "pointer", color: COLORS.danger, padding: "4px 6px" }} title="Delete"><Trash2 size={15} /></button></Td>
                 </tr>
@@ -1341,29 +2979,89 @@ const ContactsPage = ({ contacts, leads, onAddContact, onDeleteContact, onRefres
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // ENHANCED CAMPAIGNS PAGE
-// ═══════════════════════════════════════════════════════════════════════════
-const CampaignsPage = ({ campaigns, leads, onAddCampaign, onDeleteCampaign, onRefresh }) => {
+// ---------------------------------------------------------------------------
+const CampaignsPage = ({ campaigns, leads, userOptions = DEFAULT_USER_OPTIONS, onAddCampaign, onDeleteCampaign, onSendCampaign, onRefresh }) => {
   const [showModal, setShowModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [loading, setLoading] = useState(false);
-  const [formData, setFormData] = useState({ name: "", type: "Email", status: "Draft", createdBy: USERS[0], recipients: "", subject: "", body: "", cc: "" });
+  const defaultUser = firstUserValue(userOptions);
+  const emptyForm = { name: "", type: "Email", status: "Draft", createdBy: defaultUser, recipients: "", recipientGroup: "all", subject: "", body: "", cc: "" };
+  const [formData, setFormData] = useState(emptyForm);
+
+  const recipientGroups = [
+    { value: "all", label: "All leads with email" },
+    { value: "new", label: "New leads" },
+    { value: "proposal", label: "Proposal stage leads" },
+    { value: "won", label: "Won / customers" },
+  ];
+
+  const campaignRecipients = useMemo(() => {
+    const seen = new Set();
+    return leads.filter((lead) => {
+      const email = String(lead.email || "").trim().toLowerCase();
+      if (!email || seen.has(email)) return false;
+      const stage = String(lead.stage || "").toLowerCase();
+      const status = String(lead.status || "").toLowerCase();
+      const group = formData.recipientGroup;
+      const matchesGroup =
+        group === "all" ||
+        (group === "new" && stage === "new") ||
+        (group === "proposal" && stage === "proposal") ||
+        (group === "won" && (stage === "won" || status === "customer"));
+      if (!matchesGroup) return false;
+      seen.add(email);
+      return true;
+    });
+  }, [leads, formData.recipientGroup]);
 
   const filtered = useMemo(() =>
     campaigns.filter(c => {
       const q = searchTerm.toLowerCase();
-      return !q || [c.name, c.type, c.status].some(v => (v || "").toLowerCase().includes(q));
+      return !q || [c.name, c.type, c.status, c.subject, c.createdBy, c.created_by].some(v => (v || "").toLowerCase().includes(q));
     }), [campaigns, searchTerm]);
 
-  const handleSave = async () => {
-    if (!formData.name) { alert("Campaign name is required"); return; }
+  const resetForm = () => setFormData({ ...emptyForm, createdBy: defaultUser });
+
+  const validateCampaign = () => {
+    if (!formData.name.trim()) return "Campaign name is required";
+    if (formData.type === "Email") {
+      if (!formData.subject.trim()) return "Email subject is required";
+      if (!String(formData.body || "").trim()) return "Email body is required";
+      if (campaignRecipients.length === 0) return "No lead email addresses found for this recipient group";
+    }
+    return "";
+  };
+
+  const handleSave = async (sendNow = false) => {
+    const error = validateCampaign();
+    if (error) { alert(error); return; }
     setLoading(true);
     try {
-      await onAddCampaign({ ...formData, recipients: Number(formData.recipients) || 0 });
+      const res = await onAddCampaign({ ...formData, recipients: campaignRecipients.length });
+      if (sendNow && formData.type === "Email") {
+        const sent = await onSendCampaign(res.campaign.id, { recipientGroup: formData.recipientGroup });
+        alert("Campaign sent to " + (sent.campaign?.recipients || campaignRecipients.length) + " email recipient(s).");
+      }
       setShowModal(false);
-      setFormData({ name: "", type: "Email", status: "Draft", createdBy: USERS[0], recipients: "", subject: "", body: "", cc: "" });
-      onRefresh();
+      resetForm();
+      await onRefresh();
+    } catch (err) { alert("Error: " + err.message); }
+    finally { setLoading(false); }
+  };
+
+  const handleSend = async (campaign) => {
+    if (campaign.type !== "Email") {
+      alert("Only Email campaigns can be sent from this page.");
+      return;
+    }
+    if (!window.confirm("Send this campaign to all leads with email addresses?")) return;
+    setLoading(true);
+    try {
+      const res = await onSendCampaign(campaign.id, { recipientGroup: "all" });
+      alert("Campaign sent to " + (res.campaign?.recipients || 0) + " email recipient(s).");
+      await onRefresh();
     } catch (err) { alert("Error: " + err.message); }
     finally { setLoading(false); }
   };
@@ -1371,7 +3069,7 @@ const CampaignsPage = ({ campaigns, leads, onAddCampaign, onDeleteCampaign, onRe
   const handleDelete = async (id) => {
     if (!window.confirm("Delete this campaign?")) return;
     setLoading(true);
-    try { await onDeleteCampaign(id); onRefresh(); }
+    try { await onDeleteCampaign(id); await onRefresh(); }
     catch (err) { alert("Error: " + err.message); }
     finally { setLoading(false); }
   };
@@ -1381,9 +3079,9 @@ const CampaignsPage = ({ campaigns, leads, onAddCampaign, onDeleteCampaign, onRe
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
         <div>
           <h1 style={{ fontSize: 24, fontWeight: 700, margin: "0 0 4px 0" }}>Campaigns</h1>
-          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Marketing campaigns linked to leads · {filtered.length} records</p>
+          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Marketing campaigns linked to leads - {filtered.length} records</p>
         </div>
-        <Button icon={Plus} onClick={() => setShowModal(true)}>Create Campaign</Button>
+        <Button icon={Plus} onClick={() => { resetForm(); setShowModal(true); }}>Create Campaign</Button>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16, marginBottom: 24 }}>
@@ -1405,16 +3103,19 @@ const CampaignsPage = ({ campaigns, leads, onAddCampaign, onDeleteCampaign, onRe
                   <Td style={{ fontWeight: 600 }}>{c.name}</Td>
                   <Td><StatusBadge status={c.type} /></Td>
                   <Td><StatusBadge status={c.status} /></Td>
-                  <Td>{c.createdBy || c.created_by || "—"}</Td>
+                  <Td>{c.createdBy || c.created_by || "-"}</Td>
                   <Td>{c.recipients || 0}</Td>
-                  <Td><button onClick={() => handleDelete(c.id)} style={{ background: "none", border: "none", cursor: "pointer", color: COLORS.danger, padding: "4px 6px" }} title="Delete"><Trash2 size={15} /></button></Td>
+                  <Td>
+                    <button onClick={() => handleSend(c)} disabled={loading || c.type !== "Email"} style={{ background: "none", border: "none", cursor: c.type === "Email" ? "pointer" : "not-allowed", color: COLORS.success, padding: "4px 6px" }} title="Send email campaign"><Mail size={15} /></button>
+                    <button onClick={() => handleDelete(c.id)} disabled={loading} style={{ background: "none", border: "none", cursor: "pointer", color: COLORS.danger, padding: "4px 6px" }} title="Delete"><Trash2 size={15} /></button>
+                  </Td>
                 </tr>
               ))}
           </tbody>
         </table>
       </TableCard>
 
-      <Modal title="Create Campaign" open={showModal} onClose={() => setShowModal(false)} maxWidth={850}>
+      <Modal title="Create Campaign" open={showModal} onClose={() => { if (!loading) setShowModal(false); }} maxWidth={850}>
         <div style={{ display: "grid", gap: 14, marginBottom: 20 }}>
           <div>
             <label style={labelStyle}>Campaign Name *</label>
@@ -1438,12 +3139,17 @@ const CampaignsPage = ({ campaigns, leads, onAddCampaign, onDeleteCampaign, onRe
             <div>
               <label style={labelStyle}>Created By</label>
               <select value={formData.createdBy} onChange={e => setFormData({ ...formData, createdBy: e.target.value })} style={inputStyle}>
-                {USERS.map(o => <option key={o}>{o}</option>)}
+                {userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
             </div>
             <div>
               <label style={labelStyle}>Recipients</label>
-              <input type="number" value={formData.recipients} onChange={e => setFormData({ ...formData, recipients: e.target.value })} style={inputStyle} placeholder="0" />
+              <select value={formData.recipientGroup} onChange={e => setFormData({ ...formData, recipientGroup: e.target.value })} style={inputStyle}>
+                {recipientGroups.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+              <div style={{ fontSize: 12, color: campaignRecipients.length ? COLORS.success : COLORS.danger, marginTop: 6 }}>
+                {campaignRecipients.length} email recipient(s) ready
+              </div>
             </div>
           </div>
           <div>
@@ -1461,16 +3167,216 @@ const CampaignsPage = ({ campaigns, leads, onAddCampaign, onDeleteCampaign, onRe
         </div>
         <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
           <Button variant="secondary" onClick={() => setShowModal(false)} disabled={loading}>Cancel</Button>
-          <Button onClick={handleSave} disabled={loading}>Create</Button>
+          <Button variant="secondary" onClick={() => handleSave(false)} disabled={loading}>Save Draft</Button>
+          <Button icon={Mail} onClick={() => handleSave(true)} disabled={loading || formData.type !== "Email"}>{loading ? "Sending..." : "Create & Send"}</Button>
         </div>
       </Modal>
     </div>
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
+
+// ---------------------------------------------------------------------------
+// PAYMENT REMINDERS PAGE
+// ---------------------------------------------------------------------------
+const PaymentRemindersPage = ({ paymentReminders, onUpdatePaymentReminder, onRefresh }) => {
+  const [searchTerm, setSearchTerm] = useState("");
+  const [stageFilter, setStageFilter] = useState("");
+  const [loadingId, setLoadingId] = useState(null);
+
+  const filtered = useMemo(() => paymentReminders.filter((item) => {
+    const q = searchTerm.toLowerCase();
+    const textMatch = !q || [item.customer_name, item.lead_name, item.company, item.email, item.phone, item.assigned]
+      .some((value) => String(value || "").toLowerCase().includes(q));
+    return textMatch && (!stageFilter || item.current_stage === stageFilter);
+  }), [paymentReminders, searchTerm, stageFilter]);
+
+  const stageCounts = PAYMENT_REMINDER_STAGES.map((stage) => ({
+    stage,
+    count: paymentReminders.filter((item) => item.current_stage === stage).length,
+  }));
+
+  const updateStage = async (item, stage) => {
+    setLoadingId(item.id);
+    try {
+      await onUpdatePaymentReminder(item.id, { ...item, currentStage: stage, status: stage === "Payment Received" ? "Completed" : item.status });
+      await onRefresh();
+    } catch (err) { alert("Error updating payment reminder: " + err.message); }
+    finally { setLoadingId(null); }
+  };
+
+  return (
+    <div style={{ padding: 24 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24, gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h1 style={{ fontSize: 24, fontWeight: 700, margin: "0 0 4px 0" }}>Payment Reminder Automation</h1>
+          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Proposal Accepted {">"} Advance Payment Pending {">"} Payment Received {">"} Customer Success starts</p>
+        </div>
+        <Button variant="secondary" icon={CheckCircle2} onClick={onRefresh}>Refresh</Button>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, marginBottom: 16 }}>
+        {stageCounts.map(({ stage, count }) => (
+          <div key={stage} onClick={() => setStageFilter(stageFilter === stage ? "" : stage)} style={{ background: COLORS.bgCard, border: `1px solid ${stageFilter === stage ? COLORS.primary : COLORS.border}`, borderLeft: `4px solid ${stage === "Payment Received" ? COLORS.success : COLORS.warning}`, borderRadius: 10, padding: "12px 14px", cursor: "pointer" }}>
+            <div style={{ fontSize: 11, color: COLORS.neutral, fontWeight: 700, textTransform: "uppercase" }}>{stage}</div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: stage === "Payment Received" ? COLORS.success : COLORS.warning, marginTop: 4 }}>{count}</div>
+          </div>
+        ))}
+      </div>
+
+      <FilterBar>
+        <FilterGroup label="Search">
+          <div style={{ position: "relative" }}>
+            <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: COLORS.neutral }} />
+            <input placeholder="Search payments..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, width: 240, paddingLeft: 32 }} />
+          </div>
+        </FilterGroup>
+        <FilterGroup label="Stage">
+          <select value={stageFilter} onChange={e => setStageFilter(e.target.value)} style={{ ...inputStyle, width: 220 }}>
+            <option value="">All</option>{PAYMENT_REMINDER_STAGES.map(stage => <option key={stage}>{stage}</option>)}
+          </select>
+        </FilterGroup>
+        <button onClick={() => { setSearchTerm(""); setStageFilter(""); }} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>X Clear</button>
+      </FilterBar>
+
+      <TableCard title="Payment Reminders" count={filtered.length}>
+        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <thead><tr>{["Customer", "Company", "Email", "Amount", "Current Stage", "Assigned", "Due Date", "Status", "Actions"].map(h => <Th key={h}>{h}</Th>)}</tr></thead>
+          <tbody>
+            {filtered.length === 0 ? <NoData cols={9} /> : filtered.map((item) => {
+              const currentIndex = PAYMENT_REMINDER_STAGES.indexOf(item.current_stage);
+              const nextStage = PAYMENT_REMINDER_STAGES[currentIndex + 1];
+              return (
+                <tr key={item.id}>
+                  <Td><span style={{ fontWeight: 700 }}>{cleanText(item.customer_name || item.lead_name)}</span></Td>
+                  <Td>{cleanText(item.company)}</Td>
+                  <Td style={{ color: COLORS.secondary }}>{cleanText(item.email)}</Td>
+                  <Td style={{ fontWeight: 700 }}>{formatCurrency(item.amount)}</Td>
+                  <Td>
+                    <select value={item.current_stage} onChange={(e) => updateStage(item, e.target.value)} style={{ ...inputStyle, minWidth: 210 }} disabled={loadingId === item.id}>
+                      {PAYMENT_REMINDER_STAGES.map(stage => <option key={stage}>{stage}</option>)}
+                    </select>
+                  </Td>
+                  <Td><div style={{ display: "flex", alignItems: "center", gap: 6 }}><Avatar name={item.assigned} size={28} /><span style={{ fontSize: 12, color: COLORS.neutral }}>{cleanText(item.assigned)}</span></div></Td>
+                  <Td>{formatDate(item.due_date)}</Td>
+                  <Td><StatusBadge status={item.status || "Pending"} /></Td>
+                  <Td>{nextStage ? <Button size="sm" onClick={() => updateStage(item, nextStage)} disabled={loadingId === item.id}>Next Stage</Button> : <StatusBadge status="Completed" />}</Td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </TableCard>
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// CUSTOMER SUCCESS PAGE
+// ---------------------------------------------------------------------------
+const CustomerSuccessPage = ({ customerSuccess, leads, userOptions = DEFAULT_USER_OPTIONS, onUpdateCustomerSuccess, onCreateFromLead, onRefresh }) => {
+  const [searchTerm, setSearchTerm] = useState("");
+  const [stageFilter, setStageFilter] = useState("");
+  const [loadingId, setLoadingId] = useState(null);
+
+  const filtered = useMemo(() => customerSuccess.filter((item) => {
+    const q = searchTerm.toLowerCase();
+    const textMatch = !q || [item.customer_name, item.lead_name, item.company, item.email, item.phone, item.assigned]
+      .some((value) => String(value || "").toLowerCase().includes(q));
+    return textMatch && (!stageFilter || item.current_stage === stageFilter);
+  }), [customerSuccess, searchTerm, stageFilter]);
+
+  const stageCounts = CUSTOMER_SUCCESS_STAGES.map((stage) => ({
+    stage,
+    count: customerSuccess.filter((item) => item.current_stage === stage).length,
+  }));
+
+  const updateStage = async (item, stage) => {
+    setLoadingId(item.id);
+    try {
+      await onUpdateCustomerSuccess(item.id, { ...item, currentStage: stage });
+      await onRefresh();
+    } catch (err) { alert("Error updating customer success: " + err.message); }
+    finally { setLoadingId(null); }
+  };
+
+  const createJourney = async (leadId) => {
+    setLoadingId(leadId);
+    try {
+      await onCreateFromLead(leadId);
+      await onRefresh();
+    } catch (err) { alert("Error creating customer success journey: " + err.message); }
+    finally { setLoadingId(null); }
+  };
+
+  return (
+    <div style={{ padding: 24 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24, gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h1 style={{ fontSize: 24, fontWeight: 700, margin: "0 0 4px 0" }}>Customer Success Automation</h1>
+          <p style={{ fontSize: 14, color: COLORS.neutral, margin: 0 }}>Automatically starts after a lead becomes Won - {customerSuccess.length} active journeys</p>
+        </div>
+        <Button variant="secondary" icon={CheckCircle2} onClick={onRefresh}>Refresh</Button>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, marginBottom: 16 }}>
+        {stageCounts.map(({ stage, count }) => (
+          <div key={stage} onClick={() => setStageFilter(stageFilter === stage ? "" : stage)} style={{ background: COLORS.bgCard, border: `1px solid ${stageFilter === stage ? COLORS.primary : COLORS.border}`, borderLeft: `4px solid ${COLORS.primary}`, borderRadius: 10, padding: "12px 14px", cursor: "pointer" }}>
+            <div style={{ fontSize: 11, color: COLORS.neutral, fontWeight: 700, textTransform: "uppercase" }}>{stage}</div>
+            <div style={{ fontSize: 22, fontWeight: 800, color: COLORS.primary, marginTop: 4 }}>{count}</div>
+          </div>
+        ))}
+      </div>
+
+      <FilterBar>
+        <FilterGroup label="Search">
+          <div style={{ position: "relative" }}>
+            <Search size={14} style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)", color: COLORS.neutral }} />
+            <input placeholder="Search customers..." value={searchTerm} onChange={e => setSearchTerm(e.target.value)} style={{ ...inputStyle, width: 240, paddingLeft: 32 }} />
+          </div>
+        </FilterGroup>
+        <FilterGroup label="Stage">
+          <select value={stageFilter} onChange={e => setStageFilter(e.target.value)} style={{ ...inputStyle, width: 220 }}>
+            <option value="">All</option>{CUSTOMER_SUCCESS_STAGES.map(stage => <option key={stage}>{stage}</option>)}
+          </select>
+        </FilterGroup>
+        <button onClick={() => { setSearchTerm(""); setStageFilter(""); }} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>X Clear</button>
+      </FilterBar>
+
+      <TableCard title="Customer Success Journeys" count={filtered.length}>
+        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <thead><tr>{["Customer", "Company", "Email", "Phone", "Current Stage", "Assigned", "Due Date", "Status", "Actions"].map(h => <Th key={h}>{h}</Th>)}</tr></thead>
+          <tbody>
+            {filtered.length === 0 ? <NoData cols={9} /> : filtered.map((item) => {
+              const currentIndex = CUSTOMER_SUCCESS_STAGES.indexOf(item.current_stage);
+              const nextStage = CUSTOMER_SUCCESS_STAGES[currentIndex + 1];
+              return (
+                <tr key={item.id}>
+                  <Td><span style={{ fontWeight: 700 }}>{cleanText(item.customer_name || item.lead_name)}</span></Td>
+                  <Td>{cleanText(item.company)}</Td>
+                  <Td style={{ color: COLORS.secondary }}>{cleanText(item.email)}</Td>
+                  <Td>{cleanText(item.phone)}</Td>
+                  <Td>
+                    <select value={item.current_stage} onChange={(e) => updateStage(item, e.target.value)} style={{ ...inputStyle, minWidth: 210 }} disabled={loadingId === item.id}>
+                      {CUSTOMER_SUCCESS_STAGES.map(stage => <option key={stage}>{stage}</option>)}
+                    </select>
+                  </Td>
+                  <Td><div style={{ display: "flex", alignItems: "center", gap: 6 }}><Avatar name={item.assigned} size={28} /><span style={{ fontSize: 12, color: COLORS.neutral }}>{cleanText(item.assigned)}</span></div></Td>
+                  <Td>{formatDate(item.due_date)}</Td>
+                  <Td><StatusBadge status={item.status || "Active"} /></Td>
+                  <Td>{nextStage ? <Button size="sm" onClick={() => updateStage(item, nextStage)} disabled={loadingId === item.id}>Next Stage</Button> : <StatusBadge status="Completed" />}</Td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </TableCard>
+    </div>
+  );
+};
+// ---------------------------------------------------------------------------
 // SOURCES PAGE (MASTER DATA)
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 const SourcesPage = ({ leads }) => {
   const sourceStats = LEAD_SOURCES.map(s => ({
     source: s,
@@ -1513,13 +3419,13 @@ const SourcesPage = ({ leads }) => {
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // REPORTS PAGE
-// ═══════════════════════════════════════════════════════════════════════════
-const ReportsPage = ({ leads, proposals, navigate }) => {
+// ---------------------------------------------------------------------------
+const ReportsPage = ({ leads, proposals, navigate, userOptions = DEFAULT_USER_OPTIONS }) => {
   const stageData = LEAD_STAGES.map(s => ({ stage: s, count: leads.filter(l => l.stage === s).length, value: leads.filter(l => l.stage === s).reduce((sum, l) => sum + (Number(l.value) || 0), 0) }));
   const sourceData = LEAD_SOURCES.map(s => ({ source: s, count: leads.filter(l => l.source === s).length })).filter(s => s.count > 0);
-  const userLeads = USERS.map(u => ({ name: u, leads: leads.filter(l => l.assigned === u).length, proposals: proposals.filter(p => p.sentBy === u).length }));
+  const userLeads = userOptions.map(u => ({ name: u.value, leads: leads.filter(l => l.assigned === u.value).length, proposals: proposals.filter(p => p.sentBy === u.value).length }));
   const totalValue = proposals.reduce((s, p) => s + (Number(p.value) || 0), 0);
   const wonValue = proposals.filter(p => p.status === "Accepted").reduce((s, p) => s + (Number(p.value) || 0), 0);
   const winRate = proposals.length ? ((proposals.filter(p => p.status === "Accepted").length / proposals.length) * 100).toFixed(1) : 0;
@@ -1549,7 +3455,7 @@ const ReportsPage = ({ leads, proposals, navigate }) => {
                 <div key={s.stage} style={{ marginBottom: 16 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
                     <span style={{ fontSize: 13, fontWeight: 600 }}>{s.stage}</span>
-                    <span style={{ fontSize: 13, color: COLORS.neutral }}>{s.count} · {formatCurrency(s.value)}</span>
+                    <span style={{ fontSize: 13, color: COLORS.neutral }}>{s.count} - {formatCurrency(s.value)}</span>
                   </div>
                   <div style={{ height: 8, background: COLORS.border, borderRadius: 4, overflow: "hidden" }}>
                     <div style={{ height: "100%", width: `${pct}%`, background: color, borderRadius: 4 }} />
@@ -1598,15 +3504,15 @@ const ReportsPage = ({ leads, proposals, navigate }) => {
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // SETTINGS PAGE
-// ═══════════════════════════════════════════════════════════════════════════
-const SettingsPage = () => {
+// ---------------------------------------------------------------------------
+const SettingsPage = ({ userOptions = DEFAULT_USER_OPTIONS }) => {
   const [saved, setSaved] = useState(false);
   const [settings, setSettings] = useState({
     company: "Manod Technologies",
     currency: "INR",
-    defaultAssigned: USERS[0],
+    defaultAssigned: firstUserValue(userOptions),
     defaultStage: "New",
     defaultSource: "Website"
   });
@@ -1626,13 +3532,13 @@ const SettingsPage = () => {
           <div>
             <label style={labelStyle}>Default Assigned User</label>
             <select value={settings.defaultAssigned} onChange={e => setSettings({ ...settings, defaultAssigned: e.target.value })} style={inputStyle}>
-              {USERS.map(o => <option key={o}>{o}</option>)}
+              {userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </div>
           <div>
             <label style={labelStyle}>Default Lead Stage</label>
             <select value={settings.defaultStage} onChange={e => setSettings({ ...settings, defaultStage: e.target.value })} style={inputStyle}>
-              {LEAD_STAGES.map(o => <option key={o}>{o}</option>)}
+              {MANUAL_LEAD_STAGES.map(o => <option key={o}>{o}</option>)}
             </select>
           </div>
           <div>
@@ -1651,9 +3557,9 @@ const SettingsPage = () => {
   );
 };
 
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 // MAIN CRM MODULE
-// ═══════════════════════════════════════════════════════════════════════════
+// ---------------------------------------------------------------------------
 export function CRMRoutes() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -1661,8 +3567,8 @@ export function CRMRoutes() {
   const getTabFromPath = (pathname) => {
     const seg = pathname.replace("/crm", "").replace(/^\//, "").split("/")[0];
     const map = {
-      "": "dashboard", "leads": "leads", "proposals": "proposals",
-      "follow-ups": "followups", "campaigns": "campaigns", "contacts": "contacts",
+      "": "dashboard", "leads": "leads", "proposals": "proposals", "payment-reminders": "payment-reminders", "customer-success": "customer-success",
+      "follow-ups": "followups", "followups": "followups", "campaigns": "campaigns", "contacts": "contacts",
       "reports": "reports", "sources": "sources", "settings": "settings",
     };
     return map[seg] || "dashboard";
@@ -1672,7 +3578,7 @@ export function CRMRoutes() {
 
   const handleTabChange = (tab) => {
     const pathMap = {
-      dashboard: "/crm", leads: "/crm/leads", proposals: "/crm/proposals",
+      dashboard: "/crm", leads: "/crm/leads", proposals: "/crm/proposals", "payment-reminders": "/crm/payment-reminders", "customer-success": "/crm/customer-success",
       followups: "/crm/follow-ups", campaigns: "/crm/campaigns", contacts: "/crm/contacts",
       reports: "/crm/reports", sources: "/crm/sources", settings: "/crm/settings",
     };
@@ -1684,21 +3590,51 @@ export function CRMRoutes() {
   const [followups, setFollowups] = useState([]);
   const [campaigns, setCampaigns] = useState([]);
   const [contacts, setContacts] = useState([]);
+  const [customerSuccess, setCustomerSuccess] = useState([]);
+  const [paymentReminders, setPaymentReminders] = useState([]);
+  const [registeredUsers, setRegisteredUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+const reloadCustomerSuccess = async () => {
+  try {
+    const res = await crmAPI.fetchCustomerSuccess();
+    setCustomerSuccess(res.customerSuccess || []);
+    return res.customerSuccess || [];
+  } catch (err) {
+    console.error("Customer Success data failed to load:", err);
+    setCustomerSuccess([]);
+    return [];
+  }
+};
+
+const reloadPaymentReminders = async () => {
+  try {
+    const res = await crmAPI.fetchPaymentReminders();
+    setPaymentReminders(res.paymentReminders || []);
+    return res.paymentReminders || [];
+  } catch (err) {
+    console.error("Payment Reminder data failed to load:", err);
+    setPaymentReminders([]);
+    return [];
+  }
+};
+
 const fetchAll = async () => {
   setLoading(true); setError(null);
   try {
     const results = await Promise.allSettled([
       crmAPI.fetchLeads(), crmAPI.fetchProposals(), crmAPI.fetchFollowups(),
-      crmAPI.fetchCampaigns(), crmAPI.fetchContacts(),
+      crmAPI.fetchCampaigns(), crmAPI.fetchContacts(), crmAPI.fetchCustomerSuccess(), crmAPI.fetchPaymentReminders(), fetchAllUsers(),
     ]);
-    const [lR, pR, fR, cR, ctR] = results.map(r => r.status === "fulfilled" ? r.value : {});
+    const [lR, pR, fR, cR, ctR, csR, payR, uR] = results.map(r => r.status === "fulfilled" ? r.value : {});
     setLeads(lR.leads || []);
     setProposals(pR.proposals || []);
     setFollowups(fR.followups || []);
     setCampaigns(cR.campaigns || []);
     setContacts(ctR.contacts || []);
+    setCustomerSuccess(csR.customerSuccess || []);
+    setPaymentReminders(payR.paymentReminders || []);
+    setRegisteredUsers(Array.isArray(uR) ? uR : (uR.users || []));
 
     const failed = results.filter(r => r.status === "rejected");
     if (failed.length > 0) {
@@ -1710,15 +3646,40 @@ const fetchAll = async () => {
   } finally { setLoading(false); }
 };
   useEffect(() => { fetchAll(); }, []);
+  useEffect(() => {
+    if (activeTab === "customer-success") reloadCustomerSuccess();
+    if (activeTab === "payment-reminders") reloadPaymentReminders();
+  }, [activeTab]);
 
   const handleAddLead = async (data) => {
     const res = await crmAPI.createLead(data);
     setLeads(prev => [res.lead, ...prev]);
+    await fetchAll();
+  };
+
+  const handleImportLeads = async (rows) => {
+    let imported = 0;
+    let failed = 0;
+    let emailFailed = 0;
+    for (const row of rows) {
+      try {
+        const res = await crmAPI.createLead(row);
+        imported += 1;
+        const automation = res.automation || {};
+        if (row.email && automation.welcomeEmailSent === false) emailFailed += 1;
+        if (automation.salespersonEmailSent === false) emailFailed += 1;
+      } catch (err) {
+        failed += 1;
+      }
+    }
+    await fetchAll();
+    return { imported, failed, emailFailed };
   };
 
   const handleEditLead = async (id, data) => {
     const res = await crmAPI.updateLead(id, data);
     setLeads(prev => prev.map(l => l.id === id ? res.lead : l));
+    await fetchAll();
   };
 
   const handleDeleteLead = async (id) => {
@@ -1730,10 +3691,11 @@ const fetchAll = async () => {
     const lead = leads.find(l => l.id === id);
     const res = await crmAPI.convertLead(id);
     setLeads(prev => prev.map(l => l.id === id ? res.lead : l));
+    await fetchAll();
     if (lead) {
       await crmAPI.createContact({
         firstName: lead.name.split(" ")[0],
-        lastName: lead.name.split(" ").slice(1).join(" ") || "—",
+        lastName: lead.name.split(" ").slice(1).join(" ") || "-",
         email: lead.email,
         mobile: lead.phone || lead.mobile,
         linkedLead: lead.name,
@@ -1742,13 +3704,37 @@ const fetchAll = async () => {
     }
   };
 
+  const handleAiCallLead = async (lead) => {
+    if (!lead?.id) {
+      alert("Select a lead before starting an AI call.");
+      return;
+    }
+
+    const phone = lead.phone || lead.mobile;
+    if (!phone) {
+      alert("This lead does not have a phone number.");
+      return;
+    }
+
+    if (!window.confirm(`Start AI call for ${lead.name || "this lead"} at ${phone}?`)) return;
+
+    try {
+      const res = await crmAPI.callLeadAi(lead.id);
+      alert(res.message || `AI call started for ${lead.name || "lead"}.`);
+      await fetchAll();
+    } catch (err) {
+      alert(`AI call failed: ${err.message}`);
+    }
+  };
   const handleAddProposal = async (data) => {
     const res = await crmAPI.createProposal(data);
     setProposals(prev => [res.proposal, ...prev]);
+    await fetchAll();
   };
 const handleEditProposal = async (id, data) => {
     const res = await crmAPI.updateProposal(id, data);
     setProposals(prev => prev.map(p => p.id === id ? res.proposal : p));
+    await fetchAll();
   };
   const handleDeleteProposal = async (id) => {
     await crmAPI.deleteProposal(id);
@@ -1759,11 +3745,13 @@ const handleEditProposal = async (id, data) => {
     const existing = proposals.find(p => p.id === id);
     const res = await crmAPI.updateProposal(id, { ...existing, status });
     setProposals(prev => prev.map(p => p.id === id ? res.proposal : p));
+    await fetchAll();
   };
 
   const handleSendProposal = async (id) => {
     const res = await crmAPI.sendProposal(id);
     setProposals(prev => prev.map(p => p.id === id ? res.proposal : p));
+    await fetchAll();
   };
 
   const handleAddFollowup = async (data) => {
@@ -1788,6 +3776,13 @@ const handleMarkComplete = async (id) => {
   const handleAddCampaign = async (data) => {
     const res = await crmAPI.createCampaign(data);
     setCampaigns(prev => [res.campaign, ...prev]);
+    return res;
+  };
+
+  const handleSendCampaign = async (id, data) => {
+    const res = await crmAPI.sendCampaign(id, data);
+    setCampaigns(prev => prev.map(c => c.id === id ? res.campaign : c));
+    return res;
   };
 
   const handleDeleteCampaign = async (id) => {
@@ -1804,10 +3799,29 @@ const handleMarkComplete = async (id) => {
     setContacts(prev => prev.filter(c => c.id !== id));
   };
 
+
+  const handleUpdateCustomerSuccess = async (id, data) => {
+    const res = await crmAPI.updateCustomerSuccess(id, data);
+    setCustomerSuccess(prev => prev.map(item => item.id === id ? res.customerSuccess : item));
+  };
+
+  const handleUpdatePaymentReminder = async (id, data) => {
+    const res = await crmAPI.updatePaymentReminder(id, data);
+    setPaymentReminders(prev => prev.map(item => item.id === id ? res.paymentReminder : item));
+  };
+
+  const handleCreateCustomerSuccessFromLead = async (leadId) => {
+    const res = await crmAPI.createCustomerSuccessFromLead(leadId);
+    setCustomerSuccess(prev => [res.customerSuccess, ...prev.filter(item => item.id !== res.customerSuccess.id)]);
+  };
+  const userOptions = useMemo(() => buildUserOptions(registeredUsers), [registeredUsers]);
+
   const counts = {
   leads: leads.filter(l => l && !l.converted).length,
   followups: followups.filter(f => f && f.status === "Scheduled").length,
   proposals: proposals.filter(p => p && ["Sent", "Viewed"].includes(p.status)).length,
+  paymentReminders: paymentReminders.filter(item => item && item.status !== "Completed").length,
+  customerSuccess: customerSuccess.filter(item => item && item.status !== "Completed").length,
 };
 
   if (loading) {
@@ -1815,7 +3829,7 @@ const handleMarkComplete = async (id) => {
       <div style={{ background: COLORS.bg, minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center" }}>
         <div style={{ textAlign: "center" }}>
           <div style={{ width: 48, height: 48, border: `4px solid ${COLORS.border}`, borderTop: `4px solid ${COLORS.primary}`, borderRadius: "50%", animation: "spin 1s linear infinite", margin: "0 auto 16px" }} />
-          <div style={{ fontSize: 16, fontWeight: 600, color: COLORS.primary }}>Loading CRM…</div>
+          <div style={{ fontSize: 16, fontWeight: 600, color: COLORS.primary }}>Loading CRM...</div>
           {error && <div style={{ fontSize: 13, color: COLORS.danger, marginTop: 8, maxWidth: 400 }}>{error}</div>}
           <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
         </div>
@@ -1826,15 +3840,47 @@ const handleMarkComplete = async (id) => {
   return (
     <div style={{ background: COLORS.bg, minHeight: "100vh" }}>
       <CRMNav activeTab={activeTab} onTabChange={handleTabChange} counts={counts} />
+      <SimpleCRMAssistant leads={leads} proposals={proposals} followups={followups} paymentReminders={paymentReminders} customerSuccess={customerSuccess} navigate={navigate} />
 
-      {activeTab === "dashboard" && <CRMDashboard leads={leads} proposals={proposals} followups={followups} navigate={navigate} />}
-      {activeTab === "leads" && <LeadsPage leads={leads} followups={followups} onAddLead={handleAddLead} onEditLead={handleEditLead} onDeleteLead={handleDeleteLead} onConvertLead={handleConvertLead} onAddFollowup={handleAddFollowup} onRefresh={fetchAll} />}
-      {activeTab === "followups" && <FollowUpsPage followups={followups} leads={leads} onAddFollowup={handleAddFollowup} onEditFollowup={handleEditFollowup} onDeleteFollowup={handleDeleteFollowup} onMarkComplete={handleMarkComplete} onRefresh={fetchAll} />}
-{activeTab === "proposals" && <ProposalsPage proposals={proposals} leads={leads} onAddProposal={handleAddProposal} onEditProposal={handleEditProposal} onDeleteProposal={handleDeleteProposal} onStatusChange={handleProposalStatus} onSendProposal={handleSendProposal} onRefresh={fetchAll} />}      {activeTab === "contacts" && <ContactsPage contacts={contacts} leads={leads} onAddContact={handleAddContact} onDeleteContact={handleDeleteContact} onRefresh={fetchAll} />}
-      {activeTab === "campaigns" && <CampaignsPage campaigns={campaigns} leads={leads} onAddCampaign={handleAddCampaign} onDeleteCampaign={handleDeleteCampaign} onRefresh={fetchAll} />}
-      {activeTab === "reports" && <ReportsPage leads={leads} proposals={proposals} navigate={navigate} />}
+      {activeTab === "dashboard" && <CRMDashboard leads={leads} proposals={proposals} followups={followups} paymentReminders={paymentReminders} navigate={navigate} userOptions={userOptions} />}
+      {activeTab === "leads" && <LeadsPage leads={leads} followups={followups} userOptions={userOptions} onAddLead={handleAddLead} onImportLeads={handleImportLeads} onEditLead={handleEditLead} onDeleteLead={handleDeleteLead} onConvertLead={handleConvertLead} onAiCall={handleAiCallLead} onAddFollowup={handleAddFollowup} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}
+      {activeTab === "followups" && <FollowUpsPage followups={followups} leads={leads} userOptions={userOptions} onAddFollowup={handleAddFollowup} onEditFollowup={handleEditFollowup} onDeleteFollowup={handleDeleteFollowup} onMarkComplete={handleMarkComplete} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}
+      {activeTab === "payment-reminders" && <PaymentRemindersPage paymentReminders={paymentReminders} onUpdatePaymentReminder={handleUpdatePaymentReminder} onRefresh={async () => { await fetchAll(); await reloadPaymentReminders(); await reloadCustomerSuccess(); }} />}
+      {activeTab === "customer-success" && <CustomerSuccessPage customerSuccess={customerSuccess} leads={leads} userOptions={userOptions} onUpdateCustomerSuccess={handleUpdateCustomerSuccess} onCreateFromLead={handleCreateCustomerSuccessFromLead} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}
+{activeTab === "proposals" && <ProposalsPage proposals={proposals} leads={leads} userOptions={userOptions} onAddProposal={handleAddProposal} onEditProposal={handleEditProposal} onDeleteProposal={handleDeleteProposal} onStatusChange={handleProposalStatus} onSendProposal={handleSendProposal} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}      {activeTab === "contacts" && <ContactsPage contacts={contacts} leads={leads} onAddContact={handleAddContact} onDeleteContact={handleDeleteContact} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}
+      {activeTab === "campaigns" && <CampaignsPage campaigns={campaigns} leads={leads} userOptions={userOptions} onAddCampaign={handleAddCampaign} onDeleteCampaign={handleDeleteCampaign} onSendCampaign={handleSendCampaign} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}
+      {activeTab === "reports" && <ReportsPage leads={leads} proposals={proposals} navigate={navigate} userOptions={userOptions} />}
       {activeTab === "sources" && <SourcesPage leads={leads} />}
-      {activeTab === "settings" && <SettingsPage />}
+      {activeTab === "settings" && <SettingsPage userOptions={userOptions} />}
     </div>
   );
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

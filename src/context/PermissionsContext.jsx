@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, useEffect } from "react";
+﻿import { createContext, useContext, useState, useEffect } from "react";
+import { API_BASE_URL } from "../api/config";
 
 const PermissionsContext = createContext({
   permissions: [],
@@ -53,7 +54,7 @@ export function PermissionsProvider({ children }) {
     }
 
     try {
-      const res  = await fetch("http://localhost:5000/api/auth/my-permissions", {
+      const res  = await fetch(`${API_BASE_URL}/auth/my-permissions`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json();
@@ -130,3 +131,5 @@ export function PermissionsProvider({ children }) {
 }
 
 export const usePermissions = () => useContext(PermissionsContext);
+
+

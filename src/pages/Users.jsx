@@ -30,6 +30,32 @@ const emptyForm = {
 
 const TABS = ["basic", "sales", "personal", "bank", "hrm"];
 const TAB_LABELS = { basic: "Basic Info", sales: "Sales", personal: "Personal", bank: "Bank Details", hrm: "HRM" };
+const DEFAULT_ROLES = [
+  { id: "admin", name: "Admin" },
+  { id: "manager", name: "Manager" },
+  { id: "employee", name: "Employee" },
+];
+
+const MARKETING_TEAM_ROLES = [
+  { id: "sales", name: "Sales" },
+  { id: "digital-sales", name: "Digital Sales" },
+  { id: "digital-marketing", name: "Digital Marketing" },
+  { id: "telesales", name: "Telesales" },
+  { id: "marketing-head", name: "Marketing Head" },
+  { id: "marketing-manager", name: "Marketing Manager" },
+  { id: "marketing-executive", name: "Marketing Executive" },
+];
+
+const mergeRoles = (...groups) => {
+  const seen = new Set();
+  return groups.flat().filter((role) => {
+    const name = role?.name || role?.role_name || String(role || "");
+    const key = name.toLowerCase();
+    if (!name || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+};
 
 export default function Users() {
   // ← NEW: Get permissions
@@ -227,6 +253,7 @@ export default function Users() {
     (u.email || "").toLowerCase().includes(search.toLowerCase()) ||
     (u.role || "").toLowerCase().includes(search.toLowerCase())
   );
+  const roleOptions = mergeRoles(roles.length ? roles : DEFAULT_ROLES, MARKETING_TEAM_ROLES);
 
   // ────────── EXPORT CSV ──────────
   const exportCSV = () => {
@@ -681,7 +708,7 @@ export default function Users() {
                     <select disabled={modalMode === "view"} value={form.role} onChange={f("role")}
                       style={{ ...inp, borderColor: errors.role ? "#dc2626" : "#d1d5db" }}>
                       <option value="">Select Role</option>
-                      {roles.map((r) => (
+                      {roleOptions.map((r) => (
                         <option key={r.id} value={r.name.toLowerCase()}>{r.name}</option>
                       ))}
                     </select>
