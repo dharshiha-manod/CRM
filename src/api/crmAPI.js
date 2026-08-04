@@ -99,4 +99,35 @@ export const createCustomerSuccessFromLead = (leadId) => one('customerSuccess')(
 export const fetchPaymentReminders = (p = {}) => list('paymentReminders')('GET', `/payment-reminders?${new URLSearchParams(p)}`);
 export const updatePaymentReminder = (id, b) => one('paymentReminder')('PUT', `/payment-reminders/${id}`, b);
 
+// Installed Machines & Service
+export const fetchMachines = () => list('machines')('GET', '/machines');
+export const createMachine = (body) => one('machine')('POST', '/machines', body);
+export const updateMachine = (id, body) => one('machine')('PUT', `/machines/${id}`, body);
+export const deleteMachine = (id) => request('DELETE', `/machines/${id}`);
+export const fetchMachineServices = (id) => list('services')('GET', `/machines/${id}/services`);
+export const createMachineService = (id, body) => one('service')('POST', `/machines/${id}/services`, body);
+export const deleteMachineService = (id) => request('DELETE', `/machine-services/${id}`);
+export const fetchMachineServiceAttachments = (id) => list('attachments')('GET', `/machine-services/${id}/attachments`);
+export const createMachineServiceAttachment = (id, body) => one('attachment')('POST', `/machine-services/${id}/attachments`, body);
+export const downloadMachineServiceAttachment = async (id, fileName) => {
+  const res = await fetch(`${BASE}/machine-service-attachments/${id}/download`, { headers: authHeaders() });
+  if (!res.ok) { const data = await res.json().catch(() => ({})); throw new Error(data.error || `HTTP ${res.status}`); }
+  const url = URL.createObjectURL(await res.blob());
+  const anchor = Object.assign(document.createElement('a'), { href: url, download: fileName || 'service-attachment' });
+  anchor.click();
+  URL.revokeObjectURL(url);
+};
+export const fetchMachineConsumables = () => list('consumables')('GET', '/machine-consumables');
+export const createMachineConsumable = (body) => one('consumable')('POST', '/machine-consumables', body);
+export const updateMachineConsumable = (id, body) => one('consumable')('PUT', `/machine-consumables/${id}`, body);
+export const deleteMachineConsumable = (id) => request('DELETE', `/machine-consumables/${id}`);
+export const fetchMachineReplacements = () => list('replacements')('GET', '/machine-replacements');
+export const createMachineReplacement = (body) => one('replacement')('POST', '/machine-replacements', body);
+export const updateMachineReplacement = (id, body) => one('replacement')('PUT', `/machine-replacements/${id}`, body);
+export const deleteMachineReplacement = (id) => request('DELETE', `/machine-replacements/${id}`);
+
+// CRM Settings
+export const fetchSettings = () => one('settings')('GET', '/settings');
+export const updateSettings = (body) => one('settings')('PUT', '/settings', body);
+
 

@@ -1,15 +1,18 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   BarChart3, TrendingUp, Users, FileText, MessageSquare, Settings,
   Plus, Edit2, Trash2, Eye, Search, Download, Check,
-  AlertCircle, Megaphone, Layout, UserCheck, PieChart, Globe,
-  Star, CheckCircle2, Phone, Mail, Building2, Calendar, X, ArrowRightLeft, Upload,
-  Link2, Repeat2, Filter, ChevronDown, MapPin, Briefcase, DollarSign, Clock
+  AlertCircle, Megaphone, UserCheck, PieChart, Globe,
+  CheckCircle2, Phone, Mail, Calendar, X, ArrowRightLeft, Upload,
+  Repeat2, ChevronDown, MapPin, DollarSign
 } from "lucide-react";
 import * as XLSX from "xlsx";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
 import * as crmAPI from "../api/crmAPI";
 import { fetchAllUsers } from "../api/userApi";
+import { usePermissions } from "../context/PermissionsContext";
 import {
   ResponsiveContainer,
   BarChart as ReBarChart,
@@ -47,25 +50,26 @@ const getUserDisplayName = (user) => cleanText(user?.full_name || user?.name || 
 const buildUserOptions = (registeredUsers = []) => {
   const seen = new Set();
   const options = [];
-  const add = (value, label = value) => {
+  const add = (value, label = value, userId = null) => {
     if (!value) return;
     const key = String(value).toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
-    options.push({ value, label });
+    options.push({ value, label, userId });
   };
   registeredUsers
     .filter((user) => !user.status || user.status === "active")
     .forEach((user) => {
       const name = getUserDisplayName(user);
       const role = toTitleCase(user?.role);
-      add(name, role ? name + " (" + role + ")" : name);
+      add(name, role ? name + " (" + role + ")" : name, user?.id || null);
     });
   DEFAULT_USER_OPTIONS.forEach((option) => add(option.value, option.label));
   return options;
 };
 
 const firstUserValue = (userOptions) => userOptions?.[0]?.value || USERS[0];
+const userIdForValue = (userOptions, value) => userOptions.find((option) => option.value === value)?.userId || null;
 const LEAD_STAGES = ["New", "Contacted", "Qualified", "Proposal", "Negotiation", "Won", "Lost"];
 const MANUAL_LEAD_STAGES = LEAD_STAGES.filter((stage) => stage !== "Won");
 const LEAD_STAGE_FLOW = ["New", "Contacted", "Qualified", "Proposal", "Negotiation"];
@@ -75,10 +79,11 @@ const FOLLOW_UP_CATEGORIES = ["Sales", "Support", "Technical", "Admin", "Contrac
 const FOLLOW_UP_STATUS = ["Scheduled", "Completed", "Cancelled", "Pending"];
 const PROPOSAL_STATUS = ["Draft", "Sent", "Viewed", "Accepted", "Rejected", "Expired"];
 const CONTACT_DESIGNATIONS = ["Decision Maker", "Influencer", "User", "Administrator", "Finance"];
-const INDUSTRIES = ["Technology", "Manufacturing", "Retail", "Healthcare", "Finance", "Education", "Other"];
 const LIFE_STAGES = ["Lead", "Prospect", "Customer", "Inactive"];
 const CUSTOMER_SUCCESS_STAGES = ["Order Confirmed", "Invoice Generated", "Project Assigned", "Document Collection", "Implementation Started", "Training Scheduled", "Go Live", "Support", "Feedback Collected", "Upsell Opportunity", "AMC / Renewal Reminder"];
 const PAYMENT_REMINDER_STAGES = ["Advance Payment Pending", "Reminder 1", "Reminder 2", "Final Reminder", "Payment Received"];
+const PRODUCT_CATEGORIES = ["Packaging Machine", "PP Strap Roll", "Line Automation"];
+const MACHINE_TYPES = ["Strapping Machine", "Other Equipment"];
 const DASHBOARD_CHART_COLORS = ["#1a5c38", "#2563eb", "#7c3aed", "#d97706", "#0891b2", "#16a34a"];
 
 // ---------------------------------------------------------------------------
@@ -200,6 +205,22 @@ const normalizeLeadForForm = (lead, blankForm) => {
     streetName: lead?.street_name || details.streetName || "",
     buildingNumber: lead?.building_number || details.buildingNumber || "",
     additionalNumber: lead?.additional_number || details.additionalNumber || "",
+    productCategory: lead?.product_category || details.productCategory || "Packaging Machine",
+    machineType: lead?.machine_type || details.machineType || "Strapping Machine",
+    application: lead?.application || details.application || "",
+    requirementQuantity: lead?.requirement_quantity ?? details.requirementQuantity ?? 1,
+    installationLocation: lead?.installation_location || details.installationLocation || lead?.location || "",
+    requirementDetails: lead?.requirement_details || details.requirementDetails || "",
+    budget: lead?.budget ?? details.budget ?? "",
+    expectedPurchaseDate: String(lead?.expected_purchase_date || details.expectedPurchaseDate || "").slice(0, 10),
+    quotationValue: lead?.quotation_value ?? details.quotationValue ?? lead?.value ?? "",
+    competitorDetails: lead?.competitor_details || details.competitorDetails || "",
+    nextFollowupDate: toDateTimeLocalValue(lead?.next_followup_date || details.nextFollowupDate || ""),
+    nextFollowupActivity: lead?.next_followup_activity || details.nextFollowupActivity || "",
+    gpsLatitude: lead?.gps_latitude ?? details.gpsLatitude ?? "",
+    gpsLongitude: lead?.gps_longitude ?? details.gpsLongitude ?? "",
+    gpsAccuracy: lead?.gps_accuracy ?? details.gpsAccuracy ?? "",
+    gpsCapturedAt: lead?.gps_captured_at || details.gpsCapturedAt || "",
     customFields,
     contactPersons: Array.isArray(contactPersons) ? contactPersons : [],
   };
@@ -230,9 +251,49 @@ function exportCSV(rows, filename = "export.csv") {
   a.click();
 }
 
+const buildServiceReportPdf = (machine, service) => {
+  const doc = new jsPDF();
+  doc.setFontSize(18); doc.setTextColor(26, 92, 56); doc.text("MACHINE SERVICE REPORT", 14, 18);
+  doc.setFontSize(10); doc.setTextColor(90); doc.text("Manod CRM — After-Sales & Service", 14, 25);
+  autoTable(doc, {
+    startY: 32,
+    theme: "grid",
+    head: [["Customer", "Machine", "Serial Number", "Service Date"]],
+    body: [[machine?.customer_name || "-", machine?.machine_model || "-", machine?.serial_number || "-", service.serviceDate || "-"]],
+    headStyles: { fillColor: [26, 92, 56] },
+  });
+  autoTable(doc, {
+    startY: doc.lastAutoTable.finalY + 7,
+    theme: "grid",
+    body: [
+      ["Service Category", service.serviceCategory || "-", "Status", service.status || "-"],
+      ["Technician", service.technician || "-", "Coverage", service.coverageStatus || "-"],
+      ["Resolution", service.resolutionStatus || "-", "Next Service", service.nextServiceDate || "-"],
+      ["Customer Contact", service.customerContactName || "-", "Contact Phone", service.customerContactPhone || "-"],
+      ["Downtime Start", service.downtimeStart || "-", "Downtime End", service.downtimeEnd || "-"],
+      ["Labour Cost", formatCurrency(service.laborCost || 0), "Spare Cost", formatCurrency(service.spareCost || 0)],
+      ["Travel Cost", formatCurrency(service.travelCost || 0), "Total Cost", formatCurrency(Number(service.laborCost || 0) + Number(service.spareCost || 0) + Number(service.travelCost || 0))],
+    ],
+    styles: { fontSize: 9 }, columnStyles: { 0: { fontStyle: "bold" }, 2: { fontStyle: "bold" } },
+  });
+  autoTable(doc, {
+    startY: doc.lastAutoTable.finalY + 7,
+    theme: "grid",
+    head: [["Service Details", "Information"]],
+    body: [["Issue Reported", service.issueReported || "-"], ["Work Performed", service.workPerformed || "-"], ["Spare Used", service.spareUsed || "-"], ["Notes", service.notes || "-"]],
+    headStyles: { fillColor: [26, 92, 56] },
+  });
+  const signatureY = Math.min(270, doc.lastAutoTable.finalY + 24);
+  doc.setTextColor(40); doc.text("Technician Signature: ____________________", 14, signatureY);
+  doc.text(`Customer Confirmation: ${service.customerConfirmationName || "____________________"}`, 110, signatureY);
+  doc.setFontSize(8); doc.setTextColor(110); doc.text("Automatically generated by Manod CRM when no service report was uploaded.", 14, 287);
+  const safeModel = String(machine?.machine_model || "machine").replace(/[^a-z0-9_-]+/gi, "-");
+  return { fileName: `service-report-${safeModel}-${service.serviceDate || "date"}.pdf`, mimeType: "application/pdf", base64Data: doc.output("datauristring").split(",")[1] };
+};
+
 const leadImportTemplateRows = [
-  ["Lead Name", "Company", "Location", "Phone", "Email", "Source", "Stage", "Value", "Assigned", "Industry", "Notes"],
-  ["ABC Industries", "ABC Pvt Ltd", "Chennai", "9876543210", "abc@example.com", "Website", "New", "50000", "Er Sarath Raj", "Manufacturing", "Imported lead"],
+  ["Lead Name", "Company", "Location", "Phone", "Email", "Source", "Stage", "Value", "Assigned", "Industry", "Product Category", "Machine Type", "Application", "Quantity", "Installation Location", "Requirement Details", "Budget", "Expected Purchase Date", "Quotation Value", "Competitor Details", "Next Follow-up", "Follow-up Activity", "Notes"],
+  ["ABC Industries", "ABC Pvt Ltd", "Chennai", "9876543210", "abc@example.com", "Website", "New", "50000", "Er Sarath Raj", "Manufacturing", "Packaging Machine", "Strapping Machine", "Carton strapping", "2", "Chennai", "Automatic line integration", "500000", "2026-09-30", "475000", "Competitor model under review", "2026-08-06 10:00", "Site visit", "Imported lead"],
 ];
 
 const normalizeImportKey = (key) => String(key || "").toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -278,6 +339,18 @@ const parseLeadImportRows = (rows, defaultUser) => {
       value: parseCurrencyValue(getImportValue(row, ["Value", "Lead Value", "Lead Value (INR)", "Lead Value INR", "Value INR", "Amount", "Deal Value", "Estimated Value", "Quotation Value", "Budget"])),
       assigned: getImportValue(row, ["Assigned", "Assigned To", "Salesperson", "Owner"]) || defaultUser,
       industry: getImportValue(row, ["Industry", "Segment"]),
+      productCategory: getImportValue(row, ["Product Category", "Category"]) || "Packaging Machine",
+      machineType: getImportValue(row, ["Machine Type", "Equipment Type"]) || "Strapping Machine",
+      application: getImportValue(row, ["Application", "Packaging Application"]),
+      requirementQuantity: Number(getImportValue(row, ["Quantity", "Required Units"])) || 1,
+      installationLocation: getImportValue(row, ["Installation Location", "Machine Location", "Location"]),
+      requirementDetails: getImportValue(row, ["Requirement Details", "Technical Specifications", "Specifications"]),
+      budget: parseCurrencyValue(getImportValue(row, ["Budget", "Expected Investment"])),
+      expectedPurchaseDate: getImportValue(row, ["Expected Purchase Date", "Purchase Date", "Customer Timeline"]),
+      quotationValue: parseCurrencyValue(getImportValue(row, ["Quotation Value", "Proposed Value"])),
+      competitorDetails: getImportValue(row, ["Competitor Details", "Competitor"]),
+      nextFollowupDate: getImportValue(row, ["Next Follow-up", "Next Follow-up Date"]),
+      nextFollowupActivity: getImportValue(row, ["Follow-up Activity", "Next Activity"]),
       notes: getImportValue(row, ["Notes", "Remarks", "Description"]),
       contact: getImportValue(row, ["Contact Person", "Contact Name"]),
       converted: false,
@@ -432,9 +505,35 @@ const FormField = ({ label, children, help }) => (
 );
 
 const LeadFormSection = ({ formData, setFormData, title = "Lead Information", userOptions = DEFAULT_USER_OPTIONS }) => {
+  const [locating, setLocating] = useState(false);
   const update = (key, value) => setFormData({ ...formData, [key]: value });
   const isBusiness = formData.entityType === "Business";
   const fieldGrid = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 16, marginBottom: 16 };
+  const captureLiveLocation = () => {
+    if (!navigator.geolocation) {
+      alert("Location is not supported by this browser.");
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        setFormData((current) => ({
+          ...current,
+          gpsLatitude: Number(coords.latitude.toFixed(7)),
+          gpsLongitude: Number(coords.longitude.toFixed(7)),
+          gpsAccuracy: Math.round(coords.accuracy),
+          gpsCapturedAt: new Date().toISOString(),
+          gpsSource: "lead_form",
+        }));
+        setLocating(false);
+      },
+      (error) => {
+        setLocating(false);
+        alert(error.code === 1 ? "Location permission was denied. Please allow location access in the browser." : `Unable to capture location: ${error.message}`);
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  };
 
   return (
     <div style={{ marginBottom: 24 }}>
@@ -511,6 +610,20 @@ const LeadFormSection = ({ formData, setFormData, title = "Lead Information", us
         <FormField label="Lead Value (INR):"><input type="number" value={formData.value || ""} onChange={e => update("value", e.target.value)} style={inputStyle} placeholder="0" /></FormField>
         <FormField label="Location"><input value={formData.location || ""} onChange={e => update("location", e.target.value)} style={inputStyle} placeholder="Location" /></FormField>
       </div>
+      <div style={{ padding: 14, border: `1px solid ${COLORS.border}`, borderRadius: 8, background: COLORS.bg, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 700 }}>Lead added from live location</div>
+          <div style={{ fontSize: 12, color: COLORS.neutral, marginTop: 4 }}>
+            {formData.gpsLatitude !== "" && formData.gpsLongitude !== ""
+              ? `${formData.gpsLatitude}, ${formData.gpsLongitude} (accuracy about ${formData.gpsAccuracy || "-"} m)`
+              : "No GPS location captured yet."}
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          {formData.gpsLatitude !== "" && formData.gpsLongitude !== "" && <Button type="button" size="sm" variant="secondary" onClick={() => window.open(`https://www.google.com/maps?q=${formData.gpsLatitude},${formData.gpsLongitude}`, "_blank", "noopener,noreferrer")}>View Map</Button>}
+          <Button type="button" size="sm" icon={MapPin} onClick={captureLiveLocation} disabled={locating}>{locating ? "Capturing..." : (formData.gpsLatitude !== "" ? "Update Location" : "Capture Live Location")}</Button>
+        </div>
+      </div>
     </div>
   );
 };
@@ -537,7 +650,7 @@ const AdditionalInfoSection = ({ formData, setFormData }) => (
 // ---------------------------------------------------------------------------
 // NAVIGATION
 // ---------------------------------------------------------------------------
-const CRMNav = ({ activeTab, onTabChange, counts = {} }) => {
+const CRMNav = ({ activeTab, onTabChange, counts = {}, canViewMachines = true }) => {
   const tabs = [
     { id: "dashboard", label: "Dashboard", icon: BarChart3 },
     { id: "leads", label: "Leads", icon: Users, count: counts.leads },
@@ -545,12 +658,13 @@ const CRMNav = ({ activeTab, onTabChange, counts = {} }) => {
     { id: "proposals", label: "Proposals", icon: FileText, count: counts.proposals },
     { id: "payment-reminders", label: "Payments", icon: DollarSign, count: counts.paymentReminders },
     { id: "customer-success", label: "Customer Success", icon: CheckCircle2, count: counts.customerSuccess },
+    { id: "machines", label: "Machines & Service", icon: Settings, count: counts.machines },
     { id: "contacts", label: "Contacts", icon: UserCheck },
     { id: "campaigns", label: "Campaigns", icon: Megaphone },
     { id: "sources", label: "Sources", icon: Globe },
     { id: "reports", label: "Reports", icon: PieChart },
     { id: "settings", label: "Settings", icon: Settings },
-  ];
+  ].filter(tab => tab.id !== "machines" || canViewMachines);
   return (
     <div style={{ background: COLORS.bgCard, borderBottom: `1px solid ${COLORS.border}`, display: "flex", overflowX: "auto" }}>
       {tabs.map(tab => {
@@ -592,6 +706,41 @@ const DashboardChartCard = ({ title, children, onClick }) => (
     </div>
   </div>
 );
+
+const PageHeader = ({ title, subtitle, action }) => (
+  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, marginBottom: 22, flexWrap: "wrap" }}>
+    <div><h2 style={{ margin: 0, fontSize: 24 }}>{title}</h2>{subtitle && <p style={{ margin: "5px 0 0", color: COLORS.neutral, fontSize: 13 }}>{subtitle}</p>}</div>
+    {action}
+  </div>
+);
+
+const MachineRequirementSection = ({ formData, setFormData, userOptions = DEFAULT_USER_OPTIONS }) => {
+  const update = (key, value) => setFormData({ ...formData, [key]: value });
+  const grid = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 16, marginBottom: 16 };
+  return (
+    <div style={{ marginBottom: 24, padding: 18, border: `1px solid ${COLORS.border}`, borderRadius: 10, background: "#fbfdfb" }}>
+      <div style={{ fontSize: 15, fontWeight: 800, marginBottom: 16, color: COLORS.primary }}>Machine Requirement</div>
+      <div style={grid}>
+        <FormField label="Product Category"><select value={formData.productCategory || "Packaging Machine"} onChange={e => update("productCategory", e.target.value)} style={inputStyle}>{PRODUCT_CATEGORIES.map(v => <option key={v}>{v}</option>)}</select></FormField>
+        <FormField label="Machine Type"><select value={formData.machineType || "Strapping Machine"} onChange={e => update("machineType", e.target.value)} style={inputStyle}>{MACHINE_TYPES.map(v => <option key={v}>{v}</option>)}</select></FormField>
+        <FormField label="Application"><input value={formData.application || ""} onChange={e => update("application", e.target.value)} style={inputStyle} placeholder="Customer packaging requirement" /></FormField>
+        <FormField label="Quantity"><input type="number" min="1" value={formData.requirementQuantity || ""} onChange={e => update("requirementQuantity", e.target.value)} style={inputStyle} /></FormField>
+        <FormField label="Industry"><input value={formData.industry || ""} onChange={e => update("industry", e.target.value)} style={inputStyle} /></FormField>
+        <FormField label="Installation Location"><input value={formData.installationLocation || ""} onChange={e => update("installationLocation", e.target.value)} style={inputStyle} /></FormField>
+        <FormField label="Budget (INR)"><input type="number" value={formData.budget || ""} onChange={e => update("budget", e.target.value)} style={inputStyle} /></FormField>
+        <FormField label="Expected Purchase Date"><input type="date" value={formData.expectedPurchaseDate || ""} onChange={e => update("expectedPurchaseDate", e.target.value)} style={inputStyle} /></FormField>
+        <FormField label="Quotation Value (INR)"><input type="number" value={formData.quotationValue || ""} onChange={e => update("quotationValue", e.target.value)} style={inputStyle} /></FormField>
+        <FormField label="Salesperson"><select value={formData.assigned || firstUserValue(userOptions)} onChange={e => setFormData({ ...formData, assigned: e.target.value, assignedUserId: userIdForValue(userOptions, e.target.value) })} style={inputStyle}>{userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select></FormField>
+        <FormField label="Next Follow-up"><input type="datetime-local" value={formData.nextFollowupDate || ""} onChange={e => update("nextFollowupDate", e.target.value)} style={inputStyle} /></FormField>
+        <FormField label="Follow-up Activity"><input value={formData.nextFollowupActivity || ""} onChange={e => update("nextFollowupActivity", e.target.value)} style={inputStyle} placeholder="Call / demo / visit" /></FormField>
+      </div>
+      <div style={grid}>
+        <FormField label="Requirement Details"><textarea rows={3} value={formData.requirementDetails || ""} onChange={e => update("requirementDetails", e.target.value)} style={{ ...inputStyle, resize: "vertical" }} /></FormField>
+        <FormField label="Competitor Details"><textarea rows={3} value={formData.competitorDetails || ""} onChange={e => update("competitorDetails", e.target.value)} style={{ ...inputStyle, resize: "vertical" }} /></FormField>
+      </div>
+    </div>
+  );
+};
 
 const SimpleCRMAssistant = ({ leads = [], proposals = [], followups = [], paymentReminders = [], customerSuccess = [], navigate }) => {
   const [open, setOpen] = useState(false);
@@ -896,7 +1045,7 @@ const SimpleCRMAssistant = ({ leads = [], proposals = [], followups = [], paymen
   );
 };
 
-const CRMDashboard = ({ leads, proposals, followups, paymentReminders = [], navigate, userOptions = DEFAULT_USER_OPTIONS }) => {
+const CRMDashboard = ({ leads, proposals, followups, paymentReminders = [], machines = [], consumables = [], replacements = [], canViewMachines = true, navigate, userOptions = DEFAULT_USER_OPTIONS }) => {
   const [dateFilter, setDateFilter] = useState("today");
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
@@ -979,6 +1128,22 @@ const CRMDashboard = ({ leads, proposals, followups, paymentReminders = [], navi
   const totalProposalValue = dashboardProposals.reduce((s, p) => s + (Number(p.value) || 0), 0);
   const acceptedValue = dashboardProposals.filter(p => p.status === "Accepted").reduce((s, p) => s + (Number(p.value) || 0), 0);
   const pendingFollowups = dashboardFollowups.filter(f => f.status === "Scheduled").length;
+  const activeMachines = machines.filter(machine => cleanText(machine.status, "Active").toLowerCase() === "active");
+  const serviceDueMachines = activeMachines.filter(machine => {
+    const due = parseDateTimeValue(machine.next_maintenance);
+    if (!due) return false;
+    const limit = new Date(); limit.setHours(23, 59, 59, 999); limit.setDate(limit.getDate() + 7);
+    return due <= limit;
+  });
+  const consumablesDue = consumables.filter(item => {
+    if (cleanText(item.status, "Active").toLowerCase() !== "active") return false;
+    const due = parseDateTimeValue(item.next_requirement_date);
+    if (!due) return false;
+    const limit = new Date(); limit.setHours(23, 59, 59, 999); limit.setDate(limit.getDate() + 7);
+    return due <= limit;
+  });
+  const openReplacements = replacements.filter(item => cleanText(item.status, "Open").toLowerCase() === "open");
+  const replacementPipelineValue = openReplacements.reduce((sum, item) => sum + Number(item.estimated_value || 0), 0);
   const todayFollowups = followups.filter(f => f.status === "Scheduled" && isTodayDate(f.start || f.start_time));
   const scheduleFollowups = dashboardFollowups.filter(f => f.status === "Scheduled");
   const todaySchedule = scheduleFollowups
@@ -1052,13 +1217,6 @@ const CRMDashboard = ({ leads, proposals, followups, paymentReminders = [], navi
   const monthNames = Array.from({ length: chartMonthCount }, (_, index) =>
     new Date(currentYear, index, 1).toLocaleString("en-US", { month: "short" })
   );
-  const getRecordDate = (record) => {
-    const raw = record.payment_date || record.paid_at || record.created_at || record.createdAt || record.sent_at || record.sentAt || record.due_date || record.dueDate || record.updated_at || record.updatedAt;
-    const parsed = parseDateTimeValue(raw);
-    const fallback = raw ? new Date(raw) : null;
-    const date = parsed || fallback;
-    return date && !Number.isNaN(date.getTime()) ? date : null;
-  };
   const getChartMonthIndex = (record) => {
     const date = getDashboardRecordDate(record);
     return date && date.getFullYear() === currentYear ? date.getMonth() : currentMonthIndex;
@@ -1158,6 +1316,19 @@ const CRMDashboard = ({ leads, proposals, followups, paymentReminders = [], navi
         <KPICard icon={Check} label="Accepted Value" value={formatCurrency(acceptedValue)} color={COLORS.success} onClick={() => navigate("/crm/proposals")} />
         <KPICard icon={MessageSquare} label="Pending Follow-ups" value={pendingFollowups} color={COLORS.warning} onClick={() => navigate("/crm/follow-ups")} />
       </div>
+
+      {canViewMachines && <div style={{ marginBottom: 32 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+          <div><h2 style={{ fontSize: 18, margin: 0 }}>Machines & After-Sales</h2><p style={{ margin: "4px 0 0", fontSize: 12, color: COLORS.neutral }}>Installed base, upcoming service, repeat supplies and replacement pipeline</p></div>
+          <Button size="sm" variant="secondary" onClick={() => navigate("/crm/machines")}>Open Machines & Service</Button>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 16 }}>
+          <KPICard icon={Settings} label="Active Machines" value={activeMachines.length} color={COLORS.primary} trend={`${machines.length} installed`} onClick={() => navigate("/crm/machines")} />
+          <KPICard icon={Calendar} label="Service Due / Overdue" value={serviceDueMachines.length} color={serviceDueMachines.length ? COLORS.warning : COLORS.success} trend="Within 7 days" onClick={() => navigate("/crm/machines")} />
+          <KPICard icon={Repeat2} label="Consumables Due" value={consumablesDue.length} color={consumablesDue.length ? COLORS.warning : COLORS.info} trend="Within 7 days" onClick={() => navigate("/crm/machines")} />
+          <KPICard icon={TrendingUp} label="Replacement Opportunities" value={openReplacements.length} color={COLORS.purple} trend={formatCurrency(replacementPipelineValue)} onClick={() => navigate("/crm/machines")} />
+        </div>
+      </div>}
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 20, marginBottom: 20 }}>
         <DashboardChartCard title="Sales Pipeline" onClick={() => navigate("/crm/leads")}>
@@ -1366,7 +1537,7 @@ const CRMDashboard = ({ leads, proposals, followups, paymentReminders = [], navi
 // ---------------------------------------------------------------------------
 // ENHANCED LEADS PAGE
 // ---------------------------------------------------------------------------
-const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, onAddLead, onImportLeads, onEditLead, onDeleteLead, onConvertLead, onAiCall, onAddFollowup, onRefresh }) => {
+const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, onAddLead, onImportLeads, onEditLead, onDeleteLead, onAiCall, onAddFollowup, onRefresh }) => {
   const [showModal, setShowModal] = useState(false);
   const [showFollowupModal, setShowFollowupModal] = useState(false);
   const [viewLead, setViewLead] = useState(null);
@@ -1415,7 +1586,10 @@ const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, 
     taxNumber: "", address1: "", address2: "", city: "", state: "", country: "", zipCode: "",
     landmark: "", streetName: "", buildingNumber: "", additionalNumber: "",
     customFields: {},
-    contactPersons: []
+    contactPersons: [], productCategory: "Packaging Machine", machineType: "Strapping Machine", application: "",
+    requirementQuantity: 1, installationLocation: "", requirementDetails: "", budget: "",
+    expectedPurchaseDate: "", quotationValue: "", competitorDetails: "", nextFollowupDate: "", nextFollowupActivity: "",
+    gpsLatitude: "", gpsLongitude: "", gpsAccuracy: "", gpsCapturedAt: ""
   };
   const [formData, setFormData] = useState(blankForm);
   const [showMoreInfo, setShowMoreInfo] = useState(false);
@@ -1552,7 +1726,7 @@ const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, 
       setImportErrors(parsed.errors);
       setImportDuplicateWarnings(duplicateCheck.warnings);
       setImportDuplicateRowIndexes(duplicateCheck.duplicateIndexes);
-    } catch (err) {
+    } catch {
       setImportRows([]);
       setImportDuplicateWarnings([]);
       setImportDuplicateRowIndexes([]);
@@ -1576,15 +1750,36 @@ const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, 
       ].filter(Boolean).join("\n");
       if (!window.confirm(message)) return;
     }
+    if (!navigator.geolocation) {
+      alert("This browser does not support live location. The import was not started.");
+      return;
+    }
     setIsImporting(true);
     setLoading(true);
     try {
-      const result = await onImportLeads(rowsToImport);
+      const position = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, {
+        enableHighAccuracy: true,
+        timeout: 15000,
+        maximumAge: 0,
+      }));
+      const batchLocation = {
+        gpsLatitude: Number(position.coords.latitude.toFixed(7)),
+        gpsLongitude: Number(position.coords.longitude.toFixed(7)),
+        gpsAccuracy: Math.round(position.coords.accuracy),
+        gpsCapturedAt: new Date().toISOString(),
+        gpsSource: "excel_import",
+      };
+      const result = await onImportLeads(rowsToImport.map((lead) => ({ ...lead, ...batchLocation })));
       alert(`Imported ${result.imported} leads${importDuplicateRowIndexes.length ? `, ${importDuplicateRowIndexes.length} duplicate rows skipped` : ""}${result.failed ? `, ${result.failed} failed` : ""}${result.emailFailed ? `, ${result.emailFailed} email notifications failed` : ""}.`);
       setShowImportModal(false);
       resetImport();
     } catch (err) {
-      alert("Import failed: " + err.message);
+      const message = err?.code === 1
+        ? "Location permission was denied. Please allow location access and click Import Leads again."
+        : err?.code === 2 || err?.code === 3
+          ? "Your live location could not be obtained. Please enable device location and try again."
+          : "Import failed: " + err.message;
+      alert(message);
     } finally { setLoading(false); setIsImporting(false); }
   };
 
@@ -1679,14 +1874,6 @@ const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, 
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleConvert = async (id) => {
-    if (!window.confirm("Convert this lead to customer?")) return;
-    setLoading(true);
-    try { await onConvertLead(id); alert("Lead converted to customer!"); onRefresh(); }
-    catch (err) { alert("Error: " + err.message); }
-    finally { setLoading(false); }
   };
 
   const followupsForLead = (lead) => followups.filter(f => (f.lead || f.lead_name || "") === lead.name);
@@ -1885,7 +2072,7 @@ const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, 
         <button onClick={() => { setFilterStage(""); setFilterSource(""); setFilterAssigned(""); setSearchTerm(""); }} style={{ ...inputStyle, width: "auto", background: COLORS.bg, cursor: "pointer", color: COLORS.neutral, marginTop: 16 }}>X Clear</button>
         <div style={{ marginLeft: "auto", marginTop: 16 }}>
           <Button variant="secondary" size="sm" icon={Download}
-            onClick={() => exportCSV([["Name", "Company", "Phone", "Email", "Location", "Industry", "Source", "Stage", "Value", "Assigned", "Status"], ...filteredLeads.map(l => [l.name, l.company||"-", l.mobile||l.phone||"-", l.email||"-", l.location||"-", l.industry||"-", l.source, l.stage, l.value||0, l.assigned, l.converted ? "Customer" : "Active"])], "leads.csv")}>
+            onClick={() => exportCSV([["Name", "Company", "Phone", "Email", "Location", "Industry", "Product Category", "Machine Type", "Application", "Quantity", "Requirement Details", "Budget", "Expected Purchase Date", "Quotation Value", "Competitor Details", "Next Follow-up", "Activity", "Latitude", "Longitude", "GPS Accuracy", "GPS Captured At", "Source", "Stage", "Assigned", "Status"], ...filteredLeads.map(l => [l.name, l.company||"-", l.mobile||l.phone||"-", l.email||"-", l.location||"-", l.industry||"-", l.product_category||"-", l.machine_type||"-", l.application||"-", l.requirement_quantity||0, l.requirement_details||"-", l.budget||0, l.expected_purchase_date||"-", l.quotation_value||0, l.competitor_details||"-", l.next_followup_date||"-", l.next_followup_activity||"-", l.gps_latitude??"", l.gps_longitude??"", l.gps_accuracy??"", l.gps_captured_at||"", l.source, l.stage, l.assigned, l.converted ? "Customer" : "Active"])], "leads.csv")}>
             Export
           </Button>
         </div>
@@ -2042,6 +2229,7 @@ const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, 
             <div>
               <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>Upload CSV, XLS, or XLSX file</div>
               <div style={{ fontSize: 12, color: COLORS.neutral }}>Required columns: Lead Name and Phone. Other columns are optional.</div>
+              <div style={{ fontSize: 12, color: COLORS.primary, marginTop: 5 }}><MapPin size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />When you click Import Leads, the browser will capture your current location once and save it for every lead in this batch.</div>
             </div>
             <Button variant="secondary" size="sm" icon={Download} onClick={downloadLeadTemplate}>Template</Button>
           </div>
@@ -2102,6 +2290,7 @@ const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, 
       {/* Add/Edit Lead Modal */}
       <Modal title={editingId ? "Edit Lead" : "Add a new contact"} open={showModal} onClose={() => { setShowModal(false); resetForm(); }} maxWidth={900}>
         <LeadFormSection formData={formData} setFormData={setFormData} title="Lead Information" userOptions={userOptions} />
+        <MachineRequirementSection formData={formData} setFormData={setFormData} userOptions={userOptions} />
         <AdditionalInfoSection formData={formData} setFormData={setFormData} userOptions={userOptions} />
 
         {/* More Informations (collapsible) */}
@@ -2224,7 +2413,7 @@ const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, 
           </div>
           <div>
             <label style={labelStyle}>Assigned To</label>
-            <select value={fuForm.assigned} onChange={e => setFuForm({ ...fuForm, assigned: e.target.value })} style={inputStyle}>
+            <select value={fuForm.assigned} onChange={e => setFuForm({ ...fuForm, assigned: e.target.value, assignedUserId: userIdForValue(userOptions, e.target.value) })} style={inputStyle}>
               {userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </div>
@@ -2257,6 +2446,12 @@ const LeadsPage = ({ leads, followups = [], userOptions = DEFAULT_USER_OPTIONS, 
                 </div>
               ))}
             </div>
+            {viewLead.gps_latitude != null && viewLead.gps_longitude != null && (
+              <div style={{ background: COLORS.bg, borderRadius: 8, padding: 12, marginBottom: 20, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                <div><strong>Captured GPS:</strong> {viewLead.gps_latitude}, {viewLead.gps_longitude}<br/><span style={{ fontSize: 11, color: COLORS.neutral }}>Accuracy: approximately {viewLead.gps_accuracy || "-"} m · {viewLead.gps_captured_at ? formatDate(viewLead.gps_captured_at) : ""}</span></div>
+                <Button size="sm" icon={MapPin} onClick={() => window.open(`https://www.google.com/maps?q=${viewLead.gps_latitude},${viewLead.gps_longitude}`, "_blank", "noopener,noreferrer")}>Open Map</Button>
+              </div>
+            )}
             {viewLead.notes && <div style={{ background: COLORS.bg, borderRadius: 8, padding: 12, marginBottom: 20, fontSize: 13 }}><strong>Notes:</strong> {viewLead.notes}</div>}
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
               <Button variant="secondary" onClick={() => setViewLead(null)}>Close</Button>
@@ -2289,7 +2484,7 @@ const FollowUpsPage = ({ followups, leads, userOptions = DEFAULT_USER_OPTIONS, o
  const [formData, setFormData] = useState(blankForm);
 const [editingId, setEditingId] = useState(null);
 const openEditFollowup = (f) => {
-  setFormData({ lead: f.lead || f.lead_name || "", title: f.title, type: f.type, category: f.category, status: f.status, assigned: f.assigned, start: toDateTimeLocalValue(f.start || f.start_time), end: toDateTimeLocalValue(f.end || f.end_time), desc: f.desc || "", isRecurring: false, recurringDays: 7 });
+  setFormData({ lead: f.lead || f.lead_name || "", title: f.title, type: f.type, category: f.category, status: f.status, assigned: f.assigned, assignedUserId: f.assignedUserId || f.assigned_user_id || null, start: toDateTimeLocalValue(f.start || f.start_time), end: toDateTimeLocalValue(f.end || f.end_time), desc: f.desc || "", isRecurring: false, recurringDays: 7 });
   setEditingId(f.id);
   setShowModal(true);
 };
@@ -2472,7 +2667,7 @@ const handleSave = async () => {
           </div>
           <div>
             <label style={labelStyle}>Assigned To</label>
-            <select value={formData.assigned} onChange={e => setFormData({ ...formData, assigned: e.target.value })} style={inputStyle}>
+            <select value={formData.assigned} onChange={e => setFormData({ ...formData, assigned: e.target.value, assignedUserId: userIdForValue(userOptions, e.target.value) })} style={inputStyle}>
               {userOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </div>
@@ -3274,7 +3469,151 @@ const PaymentRemindersPage = ({ paymentReminders, onUpdatePaymentReminder, onRef
 // ---------------------------------------------------------------------------
 // CUSTOMER SUCCESS PAGE
 // ---------------------------------------------------------------------------
-const CustomerSuccessPage = ({ customerSuccess, leads, userOptions = DEFAULT_USER_OPTIONS, onUpdateCustomerSuccess, onCreateFromLead, onRefresh }) => {
+const ConsumablesPanel = ({ items, machines, userOptions, canAdd, canEdit, canDelete, onSave, onDelete }) => {
+  const defaultAssigned = firstUserValue(userOptions);
+  const empty = { machineId:"", leadId:"", customerName:"", itemName:"", sku:"", brand:"", specification:"", category:"PP Strap Roll", supplyType:"Sale", quantity:"", lastSuppliedQuantity:"", unit:"Rolls", reorderLevel:"", lastSuppliedDate:"", consumptionFrequency:"Monthly", frequencyDays:30, nextRequirementDate:"", purchaseCost:"", unitPrice:"", taxPercent:18, orderInvoiceNumber:"", assigned:defaultAssigned, assignedUserId:userIdForValue(userOptions,defaultAssigned), opportunityStatus:"Reminder Due", customerContactName:"", customerContactPhone:"", status:"Active", notes:"" };
+  const [open,setOpen]=useState(false); const [editing,setEditing]=useState(null); const [form,setForm]=useState(empty);
+  const openForm=(item=null)=>{setEditing(item?.id||null);setForm(item?{machineId:item.machine_id||"",leadId:item.lead_id||"",customerName:item.customer_name||"",itemName:item.item_name||"",sku:item.sku||"",brand:item.brand||"",specification:item.specification||"",category:item.category||"Consumable",supplyType:item.supply_type||"Sale",quantity:item.quantity||"",lastSuppliedQuantity:item.last_supplied_quantity||"",unit:item.unit||"Nos",reorderLevel:item.reorder_level||"",lastSuppliedDate:String(item.last_supplied_date||"").slice(0,10),consumptionFrequency:item.consumption_frequency||"Monthly",frequencyDays:item.frequency_days||30,nextRequirementDate:String(item.next_requirement_date||"").slice(0,10),purchaseCost:item.purchase_cost||"",unitPrice:item.unit_price||"",taxPercent:item.tax_percent??18,orderInvoiceNumber:item.order_invoice_number||"",assigned:item.assigned||defaultAssigned,assignedUserId:item.assigned_user_id||userIdForValue(userOptions,item.assigned),opportunityStatus:item.opportunity_status||"Reminder Due",customerContactName:item.customer_contact_name||"",customerContactPhone:item.customer_contact_phone||"",status:item.status||"Active",notes:item.notes||""}:{...empty});setOpen(true);};
+  const chooseMachine=(id)=>{const m=machines.find(x=>String(x.id)===String(id));setForm({...form,machineId:id,leadId:m?.lead_id||"",customerName:m?.customer_name||"",assigned:m?.assigned||form.assigned,assignedUserId:m?.assigned_user_id||form.assignedUserId});};
+  return <div style={{marginTop:24}}><TableCard title="Consumables & Repeat Supply" count={items.length}><div style={{padding:12,display:"flex",justifyContent:"flex-end"}}>{canAdd&&<Button icon={Plus} onClick={()=>openForm()}>Add Consumable</Button>}</div><table style={{width:"100%",borderCollapse:"collapse"}}><thead><tr><Th>Customer</Th><Th>Item</Th><Th>Category</Th><Th>Quantity</Th><Th>Reorder Level</Th><Th>Next Requirement</Th><Th>Value</Th><Th>Status</Th><Th>Action</Th></tr></thead><tbody>{items.map(i=><tr key={i.id}><Td>{i.customer_name}</Td><Td>{i.item_name}</Td><Td>{i.category}</Td><Td>{i.quantity} {i.unit}</Td><Td>{i.reorder_level} {i.unit}</Td><Td>{formatDate(i.next_requirement_date)}</Td><Td>{formatCurrency(Number(i.quantity||0)*Number(i.unit_price||0))}</Td><Td><StatusBadge status={i.status}/></Td><Td><div style={{display:"flex",gap:6}}>{canEdit&&<Button size="sm" variant="secondary" onClick={()=>openForm(i)}>Edit</Button>}{canDelete&&<Button size="sm" variant="danger" onClick={()=>window.confirm("Delete this consumable record?")&&onDelete(i.id)}>Delete</Button>}</div></Td></tr>)}</tbody></table></TableCard>
+  <Modal title={editing?"Edit Consumable":"Add Consumable"} open={open} onClose={()=>setOpen(false)}><div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14}}><FormField label="Installed Machine"><select value={form.machineId} onChange={e=>chooseMachine(e.target.value)} style={inputStyle}><option value="">Select machine</option>{machines.map(m=><option key={m.id} value={m.id}>{m.customer_name} — {m.machine_model}</option>)}</select></FormField>{[["Customer *","customerName","text"],["Item *","itemName","text"],["Category","category","text"],["Quantity","quantity","number"],["Unit","unit","text"],["Reorder Level","reorderLevel","number"],["Last Supplied","lastSuppliedDate","date"],["Next Requirement","nextRequirementDate","date"],["Unit Price","unitPrice","number"]].map(([l,k,t])=><FormField key={k} label={l}><input type={t} value={form[k]} onChange={e=>setForm({...form,[k]:e.target.value})} style={inputStyle}/></FormField>)}</div><FormField label="Notes"><textarea value={form.notes} onChange={e=>setForm({...form,notes:e.target.value})} style={inputStyle}/></FormField><div style={{display:"flex",justifyContent:"flex-end",gap:8,marginTop:16}}><Button variant="secondary" onClick={()=>setOpen(false)}>Cancel</Button><Button onClick={async()=>{if(!form.customerName||!form.itemName)return alert("Customer and item are required.");await onSave(editing,form);setOpen(false);}}>Save</Button></div></Modal></div>;
+};
+
+const ReplacementPanel = ({ items, machines, userOptions, canAdd, canEdit, canDelete, onSave, onDelete }) => {
+  const empty={machineId:"",leadId:"",customerName:"",currentModel:"",replacementReason:"",proposedModel:"",expectedPurchaseDate:"",estimatedValue:"",stage:"New",assigned:firstUserValue(userOptions),assignedUserId:userIdForValue(userOptions,firstUserValue(userOptions)),status:"Open",notes:""};
+  const [open,setOpen]=useState(false);const [editing,setEditing]=useState(null);const [form,setForm]=useState(empty);
+  const openForm=(i=null)=>{setEditing(i?.id||null);setForm(i?{machineId:i.machine_id||"",leadId:i.lead_id||"",customerName:i.customer_name||"",currentModel:i.current_model||"",replacementReason:i.replacement_reason||"",proposedModel:i.proposed_model||"",expectedPurchaseDate:String(i.expected_purchase_date||"").slice(0,10),estimatedValue:i.estimated_value||"",stage:i.stage||"New",assigned:i.assigned||firstUserValue(userOptions),assignedUserId:i.assigned_user_id||null,status:i.status||"Open",notes:i.notes||""}:empty);setOpen(true);};
+  const chooseMachine=(id)=>{const m=machines.find(x=>String(x.id)===String(id));setForm({...form,machineId:id,leadId:m?.lead_id||"",customerName:m?.customer_name||"",currentModel:m?.machine_model||"",assigned:m?.assigned||form.assigned,assignedUserId:m?.assigned_user_id||form.assignedUserId});};
+  return <div style={{marginTop:24}}><TableCard title="Machine Replacement Opportunities" count={items.length}><div style={{padding:12,display:"flex",justifyContent:"flex-end"}}>{canAdd&&<Button icon={Plus} onClick={()=>openForm()}>Add Opportunity</Button>}</div><table style={{width:"100%",borderCollapse:"collapse"}}><thead><tr><Th>Customer</Th><Th>Current Machine</Th><Th>Proposed Machine</Th><Th>Reason</Th><Th>Expected Date</Th><Th>Value</Th><Th>Stage</Th><Th>Assigned</Th><Th>Action</Th></tr></thead><tbody>{items.map(i=><tr key={i.id}><Td>{i.customer_name}</Td><Td>{i.current_model||"-"}</Td><Td>{i.proposed_model||"-"}</Td><Td>{i.replacement_reason||"-"}</Td><Td>{formatDate(i.expected_purchase_date)}</Td><Td>{formatCurrency(i.estimated_value)}</Td><Td><StatusBadge status={i.stage}/></Td><Td>{i.assigned||"-"}</Td><Td><div style={{display:"flex",gap:6}}>{canEdit&&<Button size="sm" variant="secondary" onClick={()=>openForm(i)}>Edit</Button>}{canDelete&&<Button size="sm" variant="danger" onClick={()=>window.confirm("Delete this opportunity?")&&onDelete(i.id)}>Delete</Button>}</div></Td></tr>)}</tbody></table></TableCard><Modal title={editing?"Edit Replacement Opportunity":"Add Replacement Opportunity"} open={open} onClose={()=>setOpen(false)}><div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14}}><FormField label="Installed Machine"><select value={form.machineId} onChange={e=>chooseMachine(e.target.value)} style={inputStyle}><option value="">Select machine</option>{machines.map(m=><option key={m.id} value={m.id}>{m.customer_name} — {m.machine_model}</option>)}</select></FormField>{[["Customer *","customerName","text"],["Current Model","currentModel","text"],["Replacement Reason","replacementReason","text"],["Proposed Model","proposedModel","text"],["Expected Purchase Date","expectedPurchaseDate","date"],["Estimated Value","estimatedValue","number"]].map(([l,k,t])=><FormField key={k} label={l}><input type={t} value={form[k]} onChange={e=>setForm({...form,[k]:e.target.value})} style={inputStyle}/></FormField>)}<FormField label="Stage"><select value={form.stage} onChange={e=>setForm({...form,stage:e.target.value})} style={inputStyle}>{LEAD_STAGES.map(v=><option key={v}>{v}</option>)}</select></FormField><FormField label="Assigned Executive"><select value={form.assigned} onChange={e=>setForm({...form,assigned:e.target.value,assignedUserId:userIdForValue(userOptions,e.target.value)})} style={inputStyle}>{userOptions.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select></FormField></div><FormField label="Notes"><textarea value={form.notes} onChange={e=>setForm({...form,notes:e.target.value})} style={inputStyle}/></FormField><div style={{display:"flex",justifyContent:"flex-end",gap:8,marginTop:16}}><Button variant="secondary" onClick={()=>setOpen(false)}>Cancel</Button><Button onClick={async()=>{if(!form.customerName)return alert("Customer is required.");await onSave(editing,form);setOpen(false);}}>Save</Button></div></Modal></div>;
+};
+
+const MachinesServicePage = ({ machines = [], consumables = [], replacements = [], leads = [], userOptions = DEFAULT_USER_OPTIONS, onSaveMachine, onDeleteMachine, onLoadServices, onAddService, onDeleteService, onSaveConsumable, onDeleteConsumable, onSaveReplacement, onDeleteReplacement }) => {
+  const { hasPermission, isAdmin } = usePermissions();
+  const canAdd = isAdmin || hasPermission("Machine Service", "Add machine service");
+  const canEdit = isAdmin || hasPermission("Machine Service", "Edit machine service");
+  const canDelete = isAdmin || hasPermission("Machine Service", "Delete machine service");
+  const emptyMachine = { leadId: "", customerName: "", machineModel: "", serialNumber: "", installationDate: "", warrantyStart: "", warrantyEnd: "", nextMaintenance: "", spareRequirement: "", amcStatus: "Not Applicable", amcStart: "", amcEnd: "", location: "", assigned: firstUserValue(userOptions), assignedUserId: userIdForValue(userOptions, firstUserValue(userOptions)), status: "Active", notes: "" };
+  const emptyService = { serviceDate: new Date().toISOString().slice(0, 10), serviceType: "Preventive Maintenance", serviceCategory: "Preventive Maintenance", status: "Completed", assignedTechnicianId: "", technician: "", nextServiceDate: "", customerContactName: "", customerContactPhone: "", coverageStatus: "Chargeable", resolutionStatus: "Resolved", laborCost: "", spareCost: "", travelCost: "", downtimeStart: "", downtimeEnd: "", issueReported: "", workPerformed: "", spareUsed: "", customerConfirmationName: "", customerFeedback: "", customerRating: "", notes: "" };
+  const [machineModal, setMachineModal] = useState(false);
+  const [machineForm, setMachineForm] = useState(emptyMachine);
+  const [editingId, setEditingId] = useState(null);
+  const [serviceMachine, setServiceMachine] = useState(null);
+  const [services, setServices] = useState([]);
+  const [serviceForm, setServiceForm] = useState(emptyService);
+  const [serviceFiles, setServiceFiles] = useState([]);
+  const [attachmentServiceId, setAttachmentServiceId] = useState(null);
+  const [serviceAttachments, setServiceAttachments] = useState([]);
+  const emptyServiceFilters = { search: "", dateFrom: "", dateTo: "", category: "", status: "", technician: "", resolution: "" };
+  const [serviceFilters, setServiceFilters] = useState(emptyServiceFilters);
+  const [search, setSearch] = useState("");
+
+  const filtered = machines.filter((m) => [m.customer_name, m.machine_model, m.serial_number, m.location, m.amc_status].some((v) => String(v || "").toLowerCase().includes(search.toLowerCase())));
+  const openMachine = (machine = null) => {
+    setEditingId(machine?.id || null);
+    setMachineForm(machine ? {
+      leadId: machine.lead_id || "", customerName: machine.customer_name || "", machineModel: machine.machine_model || "",
+      serialNumber: machine.serial_number || "", installationDate: String(machine.installation_date || "").slice(0, 10),
+      warrantyStart: String(machine.warranty_start || "").slice(0, 10), warrantyEnd: String(machine.warranty_end || "").slice(0, 10),
+      nextMaintenance: String(machine.next_maintenance || "").slice(0, 10), spareRequirement: machine.spare_requirement || "",
+      amcStatus: machine.amc_status || "Not Applicable", amcStart: String(machine.amc_start || "").slice(0, 10), amcEnd: String(machine.amc_end || "").slice(0, 10),
+      location: machine.location || "", assigned: machine.assigned || firstUserValue(userOptions), assignedUserId: machine.assigned_user_id || null,
+      status: machine.status || "Active", notes: machine.notes || "",
+    } : emptyMachine);
+    setMachineModal(true);
+  };
+  const selectLead = (leadId) => {
+    const lead = leads.find((item) => String(item.id) === String(leadId));
+    setMachineForm({ ...machineForm, leadId, customerName: lead?.company || lead?.name || "", location: lead?.installation_location || lead?.location || "", assigned: lead?.assigned || machineForm.assigned, assignedUserId: lead?.assigned_user_id || userIdForValue(userOptions, lead?.assigned) });
+  };
+  const saveMachine = async () => {
+    if (!machineForm.leadId) return alert("Select a customer from Customer Success.");
+    if (!machineForm.customerName || !machineForm.machineModel) return alert("Customer and machine model are required.");
+    try {
+      await onSaveMachine(editingId, machineForm);
+      setMachineModal(false);
+      alert(editingId ? "Machine updated successfully." : "Machine saved successfully.");
+    } catch (err) {
+      alert(`Machine could not be saved: ${err.message}`);
+    }
+  };
+  const openServices = async (machine) => { setServiceMachine(machine); setServices(await onLoadServices(machine.id)); setServiceForm(emptyService); setServiceFiles([]); setAttachmentServiceId(null); setServiceAttachments([]); setServiceFilters(emptyServiceFilters); };
+  const fileToBase64 = (file) => new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = reject; reader.readAsDataURL(file); });
+  const saveService = async () => {
+    try {
+      const item = await onAddService(serviceMachine.id, serviceForm);
+      const attachments = serviceFiles.length
+        ? await Promise.all(serviceFiles.map(async file => ({ fileName: file.name, mimeType: file.type, base64Data: await fileToBase64(file) })))
+        : [buildServiceReportPdf(serviceMachine, serviceForm)];
+      for (const attachment of attachments) {
+        await crmAPI.createMachineServiceAttachment(item.id, attachment);
+      }
+      setServices((prev) => [{ ...item, attachment_count: attachments.length }, ...prev]); setServiceForm(emptyService); setServiceFiles([]);
+      alert("Service entry saved successfully.");
+    } catch (err) { alert(`Service entry could not be saved: ${err.message}`); }
+  };
+  const showAttachments = async (service) => {
+    const result = await crmAPI.fetchMachineServiceAttachments(service.id);
+    setAttachmentServiceId(service.id);
+    setServiceAttachments(result.attachments || []);
+  };
+  const filteredServiceHistory = useMemo(() => services.filter((service) => {
+    const q = serviceFilters.search.toLowerCase().trim();
+    const searchable = [service.issue_reported, service.work_performed, service.spare_used, service.notes, service.customer_contact_name, service.customer_feedback].join(" ").toLowerCase();
+    const serviceDate = String(service.service_date || "").slice(0, 10);
+    return (!q || searchable.includes(q))
+      && (!serviceFilters.dateFrom || serviceDate >= serviceFilters.dateFrom)
+      && (!serviceFilters.dateTo || serviceDate <= serviceFilters.dateTo)
+      && (!serviceFilters.category || (service.service_category || service.service_type) === serviceFilters.category)
+      && (!serviceFilters.status || service.status === serviceFilters.status)
+      && (!serviceFilters.technician || String(service.assigned_technician_id || "") === String(serviceFilters.technician))
+      && (!serviceFilters.resolution || service.resolution_status === serviceFilters.resolution);
+  }), [services, serviceFilters]);
+  const field = (label, key, type = "text") => <FormField label={label}><input type={type} value={machineForm[key] || ""} onChange={e => setMachineForm({ ...machineForm, [key]: e.target.value })} style={inputStyle} /></FormField>;
+  return <div style={{ padding: 24 }}>
+    <PageHeader title="Machines & Service" subtitle="Installed machine base, warranty, AMC, maintenance, spares and service history" action={canAdd && <Button icon={Plus} onClick={() => openMachine()}>Add Machine</Button>} />
+    <TableCard title="Installed Machines" count={filtered.length} onSearch={setSearch} searchVal={search} onExport={() => exportCSV([["Customer","Model","Serial Number","Installation","Warranty End","Next Maintenance","AMC","Spares","Status"], ...filtered.map(m => [m.customer_name,m.machine_model,m.serial_number||"-",m.installation_date||"-",m.warranty_end||"-",m.next_maintenance||"-",m.amc_status||"-",m.spare_requirement||"-",m.status])], "installed-machines.csv")}>
+      <table style={{ width: "100%", borderCollapse: "collapse" }}><thead><tr><Th>Customer</Th><Th>Machine</Th><Th>Serial No.</Th><Th>Installed</Th><Th>Warranty</Th><Th>Next Maintenance</Th><Th>AMC</Th><Th>Services</Th><Th>Action</Th></tr></thead><tbody>
+        {filtered.map(m => <tr key={m.id}><Td><strong>{m.customer_name}</strong><br/><span style={{ color: COLORS.neutral }}>{m.location || "-"}</span></Td><Td>{m.machine_model}</Td><Td>{m.serial_number || "-"}</Td><Td>{formatDate(m.installation_date)}</Td><Td>{formatDate(m.warranty_end)}</Td><Td>{formatDate(m.next_maintenance)}</Td><Td><StatusBadge status={m.amc_status || "Not Applicable"} /></Td><Td>{m.service_count || 0}<br/><Button size="sm" variant="secondary" onClick={() => openServices(m)}>History</Button></Td><Td><div style={{ display:"flex", gap:6 }}>{canEdit && <Button size="sm" variant="secondary" onClick={() => openMachine(m)}>Edit</Button>}{canDelete && <Button size="sm" variant="danger" onClick={() => window.confirm("Delete this machine and its service history?") && onDeleteMachine(m.id)}>Delete</Button>}</div></Td></tr>)}
+        {!filtered.length && <tr><td colSpan="9" style={{ padding: 30, textAlign:"center", color: COLORS.neutral }}>No installed machines found.</td></tr>}
+      </tbody></table>
+    </TableCard>
+    <ConsumablesPanel items={consumables} machines={machines} userOptions={userOptions} canAdd={canAdd} canEdit={canEdit} canDelete={canDelete} onSave={onSaveConsumable} onDelete={onDeleteConsumable} />
+    <ReplacementPanel items={replacements} machines={machines} userOptions={userOptions} canAdd={canAdd} canEdit={canEdit} canDelete={canDelete} onSave={onSaveReplacement} onDelete={onDeleteReplacement} />
+    <Modal title={editingId ? "Edit Installed Machine" : "Add Installed Machine"} open={machineModal} onClose={() => setMachineModal(false)} maxWidth={900}>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(210px,1fr))", gap:16, marginBottom:16 }}>
+        <FormField label="Linked Customer (Customer Success only)"><select value={machineForm.leadId} onChange={e => selectLead(e.target.value)} style={inputStyle}><option value="">{leads.length ? "Select Customer Success customer" : "No Customer Success customers available"}</option>{machineForm.leadId && !leads.some(l => String(l.id) === String(machineForm.leadId)) && <option value={machineForm.leadId}>{machineForm.customerName} (existing link)</option>}{leads.map(l => <option key={l.id} value={l.id}>{l.company || l.name}</option>)}</select></FormField>
+        {field("Customer Name *","customerName")}{field("Machine Model *","machineModel")}{field("Serial Number","serialNumber")}{field("Installation Date","installationDate","date")}{field("Warranty Start","warrantyStart","date")}{field("Warranty End","warrantyEnd","date")}{field("Next Maintenance","nextMaintenance","date")}{field("Location","location")}
+        <FormField label="Assigned Executive"><select value={machineForm.assigned} onChange={e => setMachineForm({...machineForm,assigned:e.target.value,assignedUserId:userIdForValue(userOptions,e.target.value)})} style={inputStyle}>{userOptions.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select></FormField>
+        <FormField label="AMC Status"><select value={machineForm.amcStatus} onChange={e => setMachineForm({...machineForm,amcStatus:e.target.value})} style={inputStyle}>{["Not Applicable","Active","Due","Expired","Renewed"].map(v=><option key={v}>{v}</option>)}</select></FormField>
+        {field("AMC Start","amcStart","date")}{field("AMC End","amcEnd","date")}
+        <FormField label="Machine Status"><select value={machineForm.status} onChange={e => setMachineForm({...machineForm,status:e.target.value})} style={inputStyle}>{["Active","Under Service","Inactive","Replaced"].map(v=><option key={v}>{v}</option>)}</select></FormField>
+      </div>
+      <FormField label="Spare Requirement"><textarea rows={2} value={machineForm.spareRequirement} onChange={e=>setMachineForm({...machineForm,spareRequirement:e.target.value})} style={inputStyle}/></FormField><br/>
+      <FormField label="Notes"><textarea rows={3} value={machineForm.notes} onChange={e=>setMachineForm({...machineForm,notes:e.target.value})} style={inputStyle}/></FormField>
+      <div style={{display:"flex",justifyContent:"flex-end",gap:10,marginTop:20}}><Button variant="secondary" onClick={()=>setMachineModal(false)}>Cancel</Button><Button onClick={saveMachine}>Save Machine</Button></div>
+    </Modal>
+    <Modal title={serviceMachine ? `Service History — ${serviceMachine.machine_model}` : "Service History"} open={!!serviceMachine} onClose={() => setServiceMachine(null)} maxWidth={950}>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(190px,1fr))",gap:12,marginBottom:14}}>
+        <FormField label="Service Date *"><input type="date" value={serviceForm.serviceDate} onChange={e=>setServiceForm({...serviceForm,serviceDate:e.target.value})} style={inputStyle}/></FormField>
+        <FormField label="Service Category"><select value={serviceForm.serviceCategory} onChange={e=>setServiceForm({...serviceForm,serviceCategory:e.target.value,serviceType:e.target.value})} style={inputStyle}>{["Installation","Preventive Maintenance","Breakdown","Warranty","AMC","Paid Service"].map(v=><option key={v}>{v}</option>)}</select></FormField>
+        <FormField label="Service Status"><select value={serviceForm.status} onChange={e=>setServiceForm({...serviceForm,status:e.target.value})} style={inputStyle}>{["Scheduled","In Progress","Completed","Cancelled"].map(v=><option key={v}>{v}</option>)}</select></FormField>
+        <FormField label="Assigned Technician"><select value={serviceForm.assignedTechnicianId} onChange={e=>{const user=userOptions.find(o=>String(o.userId)===String(e.target.value));setServiceForm({...serviceForm,assignedTechnicianId:e.target.value,technician:user?.value||""});}} style={inputStyle}><option value="">Select technician</option>{userOptions.filter(o=>o.userId).map(o=><option key={o.userId} value={o.userId}>{o.label}</option>)}</select></FormField>
+        <FormField label="Next Service"><input type="date" value={serviceForm.nextServiceDate} onChange={e=>setServiceForm({...serviceForm,nextServiceDate:e.target.value})} style={inputStyle}/></FormField>
+        <FormField label="Coverage"><select value={serviceForm.coverageStatus} onChange={e=>setServiceForm({...serviceForm,coverageStatus:e.target.value})} style={inputStyle}>{["Covered","Partially Covered","Chargeable"].map(v=><option key={v}>{v}</option>)}</select></FormField>
+        <FormField label="Resolution"><select value={serviceForm.resolutionStatus} onChange={e=>setServiceForm({...serviceForm,resolutionStatus:e.target.value})} style={inputStyle}>{["Resolved","Partially Resolved","Pending Spare","Follow-up Required"].map(v=><option key={v}>{v}</option>)}</select></FormField>
+        {[['Customer Contact','customerContactName','text'],['Contact Phone','customerContactPhone','text'],['Labour Cost','laborCost','number'],['Spare Cost','spareCost','number'],['Travel Cost','travelCost','number'],['Downtime Start','downtimeStart','datetime-local'],['Downtime End','downtimeEnd','datetime-local'],['Customer Confirmation','customerConfirmationName','text']].map(([label,key,type])=><FormField key={key} label={label}><input type={type} value={serviceForm[key]||""} onChange={e=>setServiceForm({...serviceForm,[key]:e.target.value})} style={inputStyle}/></FormField>)}
+        <FormField label="Customer Rating"><select value={serviceForm.customerRating} onChange={e=>setServiceForm({...serviceForm,customerRating:e.target.value})} style={inputStyle}><option value="">Not rated</option>{[1,2,3,4,5].map(v=><option key={v} value={v}>{v} / 5</option>)}</select></FormField>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>{[['Issue Reported','issueReported'],['Work Performed','workPerformed'],['Spare Used','spareUsed'],['Customer Feedback','customerFeedback'],['Notes','notes']].map(([label,key])=><FormField key={key} label={label}><textarea rows={2} value={serviceForm[key]} onChange={e=>setServiceForm({...serviceForm,[key]:e.target.value})} style={inputStyle}/></FormField>)}</div>
+      <div style={{marginTop:12,padding:12,border:`1px solid ${COLORS.border}`,borderRadius:8}}><FormField label="Service Report / Photos (PDF, JPG, PNG, WebP — maximum 5 MB each)"><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp" onChange={e=>setServiceFiles(Array.from(e.target.files||[]))} style={inputStyle}/></FormField>{serviceFiles.length>0?<div style={{fontSize:12,color:COLORS.neutral,marginTop:6}}>{serviceFiles.map(f=>f.name).join(", ")}</div>:<div style={{fontSize:12,color:COLORS.info,marginTop:6}}>No file selected — the CRM will automatically generate and save the standard service-report PDF.</div>}<div style={{fontSize:12,fontWeight:700,marginTop:8}}>Total service cost: {formatCurrency(Number(serviceForm.laborCost||0)+Number(serviceForm.spareCost||0)+Number(serviceForm.travelCost||0))}</div></div>
+      {canAdd && <div style={{display:"flex",justifyContent:"flex-end",margin:"14px 0"}}><Button onClick={saveService}>Add Service Entry</Button></div>}
+      <div style={{padding:12,background:COLORS.bg,border:`1px solid ${COLORS.border}`,borderRadius:8,marginBottom:12}}><div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(145px,1fr))",gap:8}}><input placeholder="Search issue, work, spare..." value={serviceFilters.search} onChange={e=>setServiceFilters({...serviceFilters,search:e.target.value})} style={inputStyle}/><input type="date" title="From date" value={serviceFilters.dateFrom} onChange={e=>setServiceFilters({...serviceFilters,dateFrom:e.target.value})} style={inputStyle}/><input type="date" title="To date" value={serviceFilters.dateTo} onChange={e=>setServiceFilters({...serviceFilters,dateTo:e.target.value})} style={inputStyle}/><select value={serviceFilters.category} onChange={e=>setServiceFilters({...serviceFilters,category:e.target.value})} style={inputStyle}><option value="">All categories</option>{["Installation","Preventive Maintenance","Breakdown","Warranty","AMC","Paid Service"].map(v=><option key={v}>{v}</option>)}</select><select value={serviceFilters.status} onChange={e=>setServiceFilters({...serviceFilters,status:e.target.value})} style={inputStyle}><option value="">All statuses</option>{["Scheduled","In Progress","Completed","Cancelled"].map(v=><option key={v}>{v}</option>)}</select><select value={serviceFilters.technician} onChange={e=>setServiceFilters({...serviceFilters,technician:e.target.value})} style={inputStyle}><option value="">All technicians</option>{userOptions.filter(o=>o.userId).map(o=><option key={o.userId} value={o.userId}>{o.label}</option>)}</select><select value={serviceFilters.resolution} onChange={e=>setServiceFilters({...serviceFilters,resolution:e.target.value})} style={inputStyle}><option value="">All resolutions</option>{["Resolved","Partially Resolved","Pending Spare","Follow-up Required"].map(v=><option key={v}>{v}</option>)}</select><Button size="sm" variant="secondary" onClick={()=>setServiceFilters(emptyServiceFilters)}>Reset Filters</Button></div><div style={{fontSize:12,color:COLORS.neutral,marginTop:8}}>Showing {filteredServiceHistory.length} of {services.length} service entries</div></div>
+      <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse"}}><thead><tr><Th>Date</Th><Th>Category / Status</Th><Th>Issue / Resolution</Th><Th>Technician</Th><Th>Coverage / Cost</Th><Th>Next Service</Th><Th>Files</Th><Th></Th></tr></thead><tbody>{filteredServiceHistory.map(s=><React.Fragment key={s.id}><tr><Td>{formatDate(s.service_date)}</Td><Td>{s.service_category||s.service_type}<br/><StatusBadge status={s.status}/></Td><Td>{s.issue_reported||"-"}<br/><strong>{s.resolution_status||"-"}</strong></Td><Td>{s.technician||"-"}</Td><Td>{s.coverage_status||"-"}<br/>{formatCurrency(s.cost||0)}</Td><Td>{formatDate(s.next_service_date)}</Td><Td><Button size="sm" variant="secondary" onClick={()=>showAttachments(s)}>Files ({s.attachment_count||0})</Button></Td><Td>{canDelete&&<Button size="sm" variant="danger" onClick={async()=>{await onDeleteService(s.id);setServices(prev=>prev.filter(x=>x.id!==s.id));}}>Delete</Button>}</Td></tr>{attachmentServiceId===s.id&&<tr><td colSpan="8" style={{padding:10,background:COLORS.bg}}>{serviceAttachments.length?serviceAttachments.map(a=><Button key={a.id} size="sm" variant="secondary" onClick={()=>crmAPI.downloadMachineServiceAttachment(a.id,a.file_name)}>{a.file_name}</Button>):<span style={{fontSize:12,color:COLORS.neutral}}>No attachments.</span>}</td></tr>}</React.Fragment>)}{!filteredServiceHistory.length&&<tr><td colSpan="8" style={{padding:24,textAlign:"center",color:COLORS.neutral}}>No service entries match the selected filters.</td></tr>}</tbody></table></div>
+    </Modal>
+  </div>;
+};
+
+const CustomerSuccessPage = ({ customerSuccess, onUpdateCustomerSuccess, onRefresh }) => {
   const [searchTerm, setSearchTerm] = useState("");
   const [stageFilter, setStageFilter] = useState("");
   const [loadingId, setLoadingId] = useState(null);
@@ -3297,15 +3636,6 @@ const CustomerSuccessPage = ({ customerSuccess, leads, userOptions = DEFAULT_USE
       await onUpdateCustomerSuccess(item.id, { ...item, currentStage: stage });
       await onRefresh();
     } catch (err) { alert("Error updating customer success: " + err.message); }
-    finally { setLoadingId(null); }
-  };
-
-  const createJourney = async (leadId) => {
-    setLoadingId(leadId);
-    try {
-      await onCreateFromLead(leadId);
-      await onRefresh();
-    } catch (err) { alert("Error creating customer success journey: " + err.message); }
     finally { setLoadingId(null); }
   };
 
@@ -3509,6 +3839,8 @@ const ReportsPage = ({ leads, proposals, navigate, userOptions = DEFAULT_USER_OP
 // ---------------------------------------------------------------------------
 const SettingsPage = ({ userOptions = DEFAULT_USER_OPTIONS }) => {
   const [saved, setSaved] = useState(false);
+  const [loadingSettings, setLoadingSettings] = useState(true);
+  const [savingSettings, setSavingSettings] = useState(false);
   const [settings, setSettings] = useState({
     company: "Manod Technologies",
     currency: "INR",
@@ -3517,7 +3849,36 @@ const SettingsPage = ({ userOptions = DEFAULT_USER_OPTIONS }) => {
     defaultSource: "Website"
   });
 
-  const handleSave = () => { setSaved(true); setTimeout(() => setSaved(false), 2000); };
+  useEffect(() => {
+    let active = true;
+    crmAPI.fetchSettings().then(({ settings: stored }) => {
+      if (!active || !stored) return;
+      setSettings({
+        company: stored.company_name || "Manod Technologies",
+        currency: stored.currency || "INR",
+        defaultAssigned: stored.default_assigned || firstUserValue(userOptions),
+        defaultStage: stored.default_stage || "New",
+        defaultSource: stored.default_source || "Website",
+      });
+    }).catch((error) => alert(`Unable to load settings: ${error.message}`)).finally(() => { if (active) setLoadingSettings(false); });
+    return () => { active = false; };
+  }, []);
+
+  const handleSave = async () => {
+    setSavingSettings(true);
+    try {
+      await crmAPI.updateSettings({
+        companyName: settings.company,
+        currency: settings.currency,
+        defaultAssigned: settings.defaultAssigned,
+        defaultStage: settings.defaultStage,
+        defaultSource: settings.defaultSource,
+      });
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (error) { alert(`Unable to save settings: ${error.message}`); }
+    finally { setSavingSettings(false); }
+  };
 
   return (
     <div style={{ padding: 24 }}>
@@ -3549,7 +3910,7 @@ const SettingsPage = ({ userOptions = DEFAULT_USER_OPTIONS }) => {
           </div>
           <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, paddingTop: 8 }}>
             {saved && <span style={{ color: COLORS.success, fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", gap: 4 }}><CheckCircle2 size={16} /> Saved!</span>}
-            <Button onClick={handleSave}>Save Settings</Button>
+            <Button onClick={handleSave} disabled={loadingSettings || savingSettings}>{savingSettings ? "Saving..." : loadingSettings ? "Loading..." : "Save Settings"}</Button>
           </div>
         </div>
       </div>
@@ -3563,13 +3924,15 @@ const SettingsPage = ({ userOptions = DEFAULT_USER_OPTIONS }) => {
 export function CRMRoutes() {
   const location = useLocation();
   const navigate = useNavigate();
+  const { hasPermission, isAdmin } = usePermissions();
+  const canViewMachines = isAdmin || hasPermission("Machine Service", "View machine service");
 
   const getTabFromPath = (pathname) => {
     const seg = pathname.replace("/crm", "").replace(/^\//, "").split("/")[0];
     const map = {
       "": "dashboard", "leads": "leads", "proposals": "proposals", "payment-reminders": "payment-reminders", "customer-success": "customer-success",
       "follow-ups": "followups", "followups": "followups", "campaigns": "campaigns", "contacts": "contacts",
-      "reports": "reports", "sources": "sources", "settings": "settings",
+      "machines": "machines", "reports": "reports", "sources": "sources", "settings": "settings",
     };
     return map[seg] || "dashboard";
   };
@@ -3580,7 +3943,7 @@ export function CRMRoutes() {
     const pathMap = {
       dashboard: "/crm", leads: "/crm/leads", proposals: "/crm/proposals", "payment-reminders": "/crm/payment-reminders", "customer-success": "/crm/customer-success",
       followups: "/crm/follow-ups", campaigns: "/crm/campaigns", contacts: "/crm/contacts",
-      reports: "/crm/reports", sources: "/crm/sources", settings: "/crm/settings",
+      machines: "/crm/machines", reports: "/crm/reports", sources: "/crm/sources", settings: "/crm/settings",
     };
     navigate(pathMap[tab] || "/crm");
   };
@@ -3592,6 +3955,9 @@ export function CRMRoutes() {
   const [contacts, setContacts] = useState([]);
   const [customerSuccess, setCustomerSuccess] = useState([]);
   const [paymentReminders, setPaymentReminders] = useState([]);
+  const [machines, setMachines] = useState([]);
+  const [consumables, setConsumables] = useState([]);
+  const [replacements, setReplacements] = useState([]);
   const [registeredUsers, setRegisteredUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -3624,9 +3990,10 @@ const fetchAll = async () => {
   try {
     const results = await Promise.allSettled([
       crmAPI.fetchLeads(), crmAPI.fetchProposals(), crmAPI.fetchFollowups(),
-      crmAPI.fetchCampaigns(), crmAPI.fetchContacts(), crmAPI.fetchCustomerSuccess(), crmAPI.fetchPaymentReminders(), fetchAllUsers(),
+      crmAPI.fetchCampaigns(), crmAPI.fetchContacts(), crmAPI.fetchCustomerSuccess(), crmAPI.fetchPaymentReminders(),
+      crmAPI.fetchMachines(), crmAPI.fetchMachineConsumables(), crmAPI.fetchMachineReplacements(), fetchAllUsers(),
     ]);
-    const [lR, pR, fR, cR, ctR, csR, payR, uR] = results.map(r => r.status === "fulfilled" ? r.value : {});
+    const [lR, pR, fR, cR, ctR, csR, payR, mR, conR, repR, uR] = results.map(r => r.status === "fulfilled" ? r.value : {});
     setLeads(lR.leads || []);
     setProposals(pR.proposals || []);
     setFollowups(fR.followups || []);
@@ -3634,6 +4001,9 @@ const fetchAll = async () => {
     setContacts(ctR.contacts || []);
     setCustomerSuccess(csR.customerSuccess || []);
     setPaymentReminders(payR.paymentReminders || []);
+    setMachines(mR.machines || []);
+    setConsumables(conR.consumables || []);
+    setReplacements(repR.replacements || []);
     setRegisteredUsers(Array.isArray(uR) ? uR : (uR.users || []));
 
     const failed = results.filter(r => r.status === "rejected");
@@ -3668,7 +4038,7 @@ const fetchAll = async () => {
         const automation = res.automation || {};
         if (row.email && automation.welcomeEmailSent === false) emailFailed += 1;
         if (automation.salespersonEmailSent === false) emailFailed += 1;
-      } catch (err) {
+      } catch {
         failed += 1;
       }
     }
@@ -3814,7 +4184,40 @@ const handleMarkComplete = async (id) => {
     const res = await crmAPI.createCustomerSuccessFromLead(leadId);
     setCustomerSuccess(prev => [res.customerSuccess, ...prev.filter(item => item.id !== res.customerSuccess.id)]);
   };
+  const handleSaveMachine = async (id, data) => {
+    const res = id ? await crmAPI.updateMachine(id, data) : await crmAPI.createMachine(data);
+    setMachines(prev => id ? prev.map(item => item.id === id ? res.machine : item) : [res.machine, ...prev]);
+    await fetchAll();
+    return res.machine;
+  };
+  const handleDeleteMachine = async (id) => { await crmAPI.deleteMachine(id); setMachines(prev => prev.filter(item => item.id !== id)); };
+  const handleLoadMachineServices = async (id) => (await crmAPI.fetchMachineServices(id)).services || [];
+  const handleAddMachineService = async (id, data) => { const res = await crmAPI.createMachineService(id, data); await fetchAll(); return res.service; };
+  const handleDeleteMachineService = async (id) => { await crmAPI.deleteMachineService(id); await fetchAll(); };
+  const handleSaveConsumable = async (id, data) => {
+    const res = id ? await crmAPI.updateMachineConsumable(id, data) : await crmAPI.createMachineConsumable(data);
+    setConsumables(prev => id ? prev.map(item => item.id === id ? res.consumable : item) : [res.consumable, ...prev]);
+    return res.consumable;
+  };
+  const handleDeleteConsumable = async (id) => {
+    await crmAPI.deleteMachineConsumable(id);
+    setConsumables(prev => prev.filter(item => item.id !== id));
+  };
+  const handleSaveReplacement = async (id, data) => {
+    const res = id ? await crmAPI.updateMachineReplacement(id, data) : await crmAPI.createMachineReplacement(data);
+    setReplacements(prev => id ? prev.map(item => item.id === id ? res.replacement : item) : [res.replacement, ...prev]);
+    return res.replacement;
+  };
+  const handleDeleteReplacement = async (id) => {
+    await crmAPI.deleteMachineReplacement(id);
+    setReplacements(prev => prev.filter(item => item.id !== id));
+  };
   const userOptions = useMemo(() => buildUserOptions(registeredUsers), [registeredUsers]);
+  const machineCustomerLeads = useMemo(() => {
+    const customerLeadIds = new Set(customerSuccess.map(item => String(item.lead_id || "")).filter(Boolean));
+    const customerNames = new Set(customerSuccess.flatMap(item => [item.lead_name, item.customer_name, item.company]).map(value => cleanText(value, "").toLowerCase()).filter(Boolean));
+    return leads.filter(lead => customerLeadIds.has(String(lead.id)) || [lead.name, lead.company].some(value => customerNames.has(cleanText(value, "").toLowerCase())));
+  }, [leads, customerSuccess]);
 
   const counts = {
   leads: leads.filter(l => l && !l.converted).length,
@@ -3822,6 +4225,7 @@ const handleMarkComplete = async (id) => {
   proposals: proposals.filter(p => p && ["Sent", "Viewed"].includes(p.status)).length,
   paymentReminders: paymentReminders.filter(item => item && item.status !== "Completed").length,
   customerSuccess: customerSuccess.filter(item => item && item.status !== "Completed").length,
+  machines: machines.filter(item => item && item.status === "Active").length,
 };
 
   if (loading) {
@@ -3839,14 +4243,17 @@ const handleMarkComplete = async (id) => {
 
   return (
     <div style={{ background: COLORS.bg, minHeight: "100vh" }}>
-      <CRMNav activeTab={activeTab} onTabChange={handleTabChange} counts={counts} />
+      <CRMNav activeTab={activeTab} onTabChange={handleTabChange} counts={counts} canViewMachines={canViewMachines} />
       <SimpleCRMAssistant leads={leads} proposals={proposals} followups={followups} paymentReminders={paymentReminders} customerSuccess={customerSuccess} navigate={navigate} />
 
-      {activeTab === "dashboard" && <CRMDashboard leads={leads} proposals={proposals} followups={followups} paymentReminders={paymentReminders} navigate={navigate} userOptions={userOptions} />}
+      {activeTab === "dashboard" && <CRMDashboard leads={leads} proposals={proposals} followups={followups} paymentReminders={paymentReminders} machines={machines} consumables={consumables} replacements={replacements} canViewMachines={canViewMachines} navigate={navigate} userOptions={userOptions} />}
       {activeTab === "leads" && <LeadsPage leads={leads} followups={followups} userOptions={userOptions} onAddLead={handleAddLead} onImportLeads={handleImportLeads} onEditLead={handleEditLead} onDeleteLead={handleDeleteLead} onConvertLead={handleConvertLead} onAiCall={handleAiCallLead} onAddFollowup={handleAddFollowup} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}
       {activeTab === "followups" && <FollowUpsPage followups={followups} leads={leads} userOptions={userOptions} onAddFollowup={handleAddFollowup} onEditFollowup={handleEditFollowup} onDeleteFollowup={handleDeleteFollowup} onMarkComplete={handleMarkComplete} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}
       {activeTab === "payment-reminders" && <PaymentRemindersPage paymentReminders={paymentReminders} onUpdatePaymentReminder={handleUpdatePaymentReminder} onRefresh={async () => { await fetchAll(); await reloadPaymentReminders(); await reloadCustomerSuccess(); }} />}
       {activeTab === "customer-success" && <CustomerSuccessPage customerSuccess={customerSuccess} leads={leads} userOptions={userOptions} onUpdateCustomerSuccess={handleUpdateCustomerSuccess} onCreateFromLead={handleCreateCustomerSuccessFromLead} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}
+      {activeTab === "machines" && (canViewMachines
+        ? <MachinesServicePage machines={machines} consumables={consumables} replacements={replacements} leads={machineCustomerLeads} userOptions={userOptions} onSaveMachine={handleSaveMachine} onDeleteMachine={handleDeleteMachine} onLoadServices={handleLoadMachineServices} onAddService={handleAddMachineService} onDeleteService={handleDeleteMachineService} onSaveConsumable={handleSaveConsumable} onDeleteConsumable={handleDeleteConsumable} onSaveReplacement={handleSaveReplacement} onDeleteReplacement={handleDeleteReplacement} />
+        : <div style={{ padding: 32, color: COLORS.danger, fontWeight: 600 }}>You do not have permission to view machine and service records.</div>)}
 {activeTab === "proposals" && <ProposalsPage proposals={proposals} leads={leads} userOptions={userOptions} onAddProposal={handleAddProposal} onEditProposal={handleEditProposal} onDeleteProposal={handleDeleteProposal} onStatusChange={handleProposalStatus} onSendProposal={handleSendProposal} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}      {activeTab === "contacts" && <ContactsPage contacts={contacts} leads={leads} onAddContact={handleAddContact} onDeleteContact={handleDeleteContact} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}
       {activeTab === "campaigns" && <CampaignsPage campaigns={campaigns} leads={leads} userOptions={userOptions} onAddCampaign={handleAddCampaign} onDeleteCampaign={handleDeleteCampaign} onSendCampaign={handleSendCampaign} onRefresh={async () => { await fetchAll(); await reloadCustomerSuccess(); }} />}
       {activeTab === "reports" && <ReportsPage leads={leads} proposals={proposals} navigate={navigate} userOptions={userOptions} />}

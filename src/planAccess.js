@@ -5,7 +5,7 @@
     DASHBOARD: "DASHBOARD",
   };
 
-  export function hasFeature(feature) {
+  export function hasFeature() {
     return true;
   }
 

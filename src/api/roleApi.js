@@ -12,7 +12,7 @@ export const fetchAllRoles = async () => {
       headers: { Authorization: `Bearer ${token}` },
     });
     return res.data;
-  } catch (err) {
+  } catch {
     console.warn("Roles module not available, returning empty list");
     return [];
   }

@@ -9,9 +9,8 @@ import manodLogo from "../assets/manod-logo.jpg";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { HeartHandshake, Search, ChevronDown, LogOut } from "lucide-react";
-import { hasFeature, FEATURES, getPlanLabel } from "../planAccess";
+import { hasFeature, FEATURES } from "../planAccess";
 import { usePermissions } from "../context/PermissionsContext";
-import { FEATURE_PERM_MAP } from "../featurePermissionMap";
 
 const navItems = [
   
@@ -24,6 +23,7 @@ const navItems = [
       { label: "Proposals",        path: "/crm/proposals" },
       { label: "Payments",         path: "/crm/payment-reminders" },
       { label: "Customer Success", path: "/crm/customer-success" },
+      { label: "Machines & Service", path: "/crm/machines", permission: ["Machine Service", "View machine service"] },
       { label: "Contacts",         path: "/crm/contacts" },
       { label: "Campaigns",        path: "/crm/campaigns" },
       { label: "Sources",          path: "/crm/sources" },
@@ -52,8 +52,7 @@ export default function Sidebar() {
   const [openMenu, setOpenMenu] = useState(() => navItems.find((it) => checkActive(it, location.pathname))?.label || null);
   const [search, setSearch] = useState("");
 
-  const { hasPermission, loaded, isAdmin, userName, userRole, userAvatar } = usePermissions();
-  const planLabel = getPlanLabel();
+  const { hasPermission, isAdmin, userName, userRole, userAvatar } = usePermissions();
 
   const visibleItems = navItems.filter((it) => hasFeature(it.feature));
 
@@ -130,6 +129,7 @@ export default function Sidebar() {
                 <div className="sidebar-submenu">
                   {item.children
                     .filter((c) => !c.feature || hasFeature(c.feature))
+                    .filter((c) => !c.permission || isAdmin || hasPermission(c.permission[0], c.permission[1]))
                     .filter((c) => !q || c.label.toLowerCase().includes(q))
                     .map((child) => {
                       const ca = childMatches(child, location.pathname);

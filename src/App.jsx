@@ -1,37 +1,23 @@
 ﻿import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
-import { PermissionsProvider, usePermissions } from "./context/PermissionsContext";
-import { FEATURE_PERM_MAP } from "./featurePermissionMap";
+import { PermissionsProvider } from "./context/PermissionsContext";
 import Sidebar from "./components/sidebar";
 import { CRMRoutes as CRM } from "./pages/CRM";
 import Login from "./pages/Login";
 import Users from "./pages/Users";
 import Profile from "./pages/Profile";
 import PublicProposal from "./pages/PublicProposal";
-import { hasFeature, FEATURES } from "./planAccess";
+import { FEATURES } from "./planAccess";
 import "./App.css";
 
 function isAuthenticated() {
   return !!localStorage.getItem("manod_token");
 }
 
-function AccessDenied() {
-  return (
-    <div style={{
-      display: "flex", flexDirection: "column", alignItems: "center",
-      justifyContent: "center", minHeight: "60vh", gap: 16,
-    }}>
-      <div style={{ fontSize: 64 }}>ðŸ”’</div>
-      <h2>Access Denied</h2>
-      <p>You don't have permission to view this page.</p>
-    </div>
-  );
-}
-
 function PrivateRoute({ children }) {
   if (!isAuthenticated()) return <Navigate to="/login" replace />;
   return children;
 }
-function FeatureRoute({ feature, children }) {
+function FeatureRoute({ children }) {
   return children;
 }
 function AppLayout() {
